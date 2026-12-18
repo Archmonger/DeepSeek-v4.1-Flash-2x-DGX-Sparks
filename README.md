@@ -137,6 +137,7 @@ Settings load in order: environment → `scripts/local.sh` → `.env` → defaul
 | `EXPERT_TOPP` | `0.85` | MoE top-p expert pruning |
 | `PF_DENSE_FP8` | `1` | Native `sm_121` FP8 Tensor Core (`QMMA.16832`) EXL3 `mul1` dense prefill |
 | `PF_MOE_FP8` | `0` | Opt-in native `sm_89+`/`sm_121` FP8 Tensor Core (`QMMA.16832`) routed MoE EXL3 prefill (`TF_DSV41_PF_MOE_FP8`, all 7 widths `K2 ∈ {3,4,5,6,7,8,10}`; requires `GM_V2 != 0`) |
+| `PF_MOE_BF16_Y`, `PF_ROUTER_TC`, `PF_WS_KEEP` | `0`, `0`, `0` | Opt-in prefill follow-ups (`0112`): BF16 routed `down2` output + `combine_add_bf16`, cuBLASLt BF16→FP32 Tensor Core prefill MoE router, and persistent 4K workspace retention (`PF_WS_FLOOR_GIB` guard) |
 | `PREFILL_ROWS` | unset | Optional prompt segment size for asset generation and both ranks. Use multiples of 16 from 32 to 2048, or 4096 with `PF_4K=1`. Changing this can change which Triton kernels are needed. Leave preparation on automatic and use `./start.sh restart` to rebuild missing kernels. |
 | `THINKING`, `REASONING_EFFORT` | `1`, `high` | Default reasoning mode |
 | `THINKING_BUDGET_LOW`, `THINKING_BUDGET_MEDIUM` | `0`, `0` | Opt-in per-effort reasoning token caps (`--thinking-budget-low` / `--thinking-budget-medium`) when a request omits `thinking_budget` (`0` disables) |

@@ -84,5 +84,28 @@ detect_links() {
                     )
 
 
+    def test_pf_0112_flags_forwarded_to_both_ranks(self):
+        result = self.launch(
+            WORKER="test-peer",
+            PF_MOE_FP8="1",
+            PF_MOE_BF16_Y="1",
+            PF_ROUTER_TC="1",
+            PF_WS_KEEP="1",
+            PF_WS_FLOOR_GIB="3.0",
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        commands = [shlex.split(s) for s in result.stdout.splitlines() if "docker run " in s]
+        self.assertEqual(len(commands), 2)
+        for cmd in commands:
+            for kv in (
+                "TF_DSV41_PF_MOE_FP8=1",
+                "TF_DSV41_PF_MOE_BF16_Y=1",
+                "TF_DSV41_PF_ROUTER_TC=1",
+                "TF_DSV41_PF_WS_KEEP=1",
+                "TF_DSV41_PF_WS_FLOOR_GIB=3.0",
+            ):
+                self.assertIn(kv, cmd)
+
+
 if __name__ == "__main__":
     unittest.main()

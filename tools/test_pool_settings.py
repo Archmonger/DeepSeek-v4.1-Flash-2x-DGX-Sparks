@@ -69,5 +69,17 @@ detect_links() {
                     self.assertIn("WORKER is not set" if n <= upper else key + " is ", result.stderr)
 
 
+    def test_0114_engram_fp8_and_cuda_fuse_dec_forwarded(self):
+        for setting in ("0", "1"):
+            with self.subTest(setting=setting):
+                result = self.launch(WORKER="test-peer", ENGRAM_WKV_FP8=setting, CUDA_FUSE_DEC=setting)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                commands = [shlex.split(s) for s in result.stdout.splitlines() if "docker run " in s]
+                self.assertEqual(len(commands), 2)
+                for cmd in commands:
+                    self.assertIn(f"TF_DSV41_ENGRAM_WKV_FP8={setting}", cmd)
+                    self.assertIn(f"TF_DSV41_CUDA_FUSE_DEC={setting}", cmd)
+
+
 if __name__ == "__main__":
     unittest.main()

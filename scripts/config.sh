@@ -153,6 +153,7 @@ DRAFT_ALPHA="${DRAFT_ALPHA:-}"
 DRAFT_BETA="${DRAFT_BETA:-}"
 DRAFT_TOPP="${DRAFT_TOPP:-}"
 PF_DENSE_FP8="${PF_DENSE_FP8:-1}"
+PF_MOE_FP8="${PF_MOE_FP8:-0}"
 PREFETCH_AHEAD="${PREFETCH_AHEAD:-1}"
 R1="${R1:-1}"
 OWN_PREFILL="${OWN_PREFILL:-1}"
@@ -471,6 +472,7 @@ dsv41_engine_env() {
   [[ -z "$DRAFT_BETA" ]] || _out+=("TF_DSV41_DRAFT_BETA=$DRAFT_BETA")
   [[ -z "$DRAFT_TOPP" ]] || _out+=("TF_DSV41_DRAFT_TOPP=$DRAFT_TOPP")
   [[ -z "$PF_DENSE_FP8" ]] || _out+=("TF_DSV41_PF_DENSE_FP8=$PF_DENSE_FP8")
+  [[ -z "$PF_MOE_FP8" ]] || _out+=("TF_DSV41_PF_MOE_FP8=$PF_MOE_FP8")
   [[ -z "${DEPTH:-}" ]] || _out+=("TF_DSV41_DEPTH=$DEPTH")
   [[ -z "${DRAFT_DEPTH:-}" ]] || _out+=("TF_DSV41_DRAFT_DEPTH=$DRAFT_DEPTH")
   [[ -z "$LOOKUP_MAX_ROWS" ]] || _out+=("TF_DSV41_MAX_ROWS=$LOOKUP_MAX_ROWS")

@@ -69,5 +69,20 @@ detect_links() {
                     self.assertIn("WORKER is not set" if n <= upper else key + " is ", result.stderr)
 
 
+    def test_pf_moe_fp8_forwarded_to_both_ranks(self):
+        for setting, expected in [(None, "0"), ("0", "0"), ("1", "1")]:
+            with self.subTest(PF_MOE_FP8=setting):
+                extra = {} if setting is None else {"PF_MOE_FP8": setting}
+                result = self.launch(WORKER="test-peer", **extra)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                commands = [shlex.split(s) for s in result.stdout.splitlines() if "docker run " in s]
+                self.assertEqual(len(commands), 2)
+                for cmd in commands:
+                    self.assertEqual(
+                        [x for x in cmd if x.startswith("TF_DSV41_PF_MOE_FP8=")],
+                        [f"TF_DSV41_PF_MOE_FP8={expected}"],
+                    )
+
+
 if __name__ == "__main__":
     unittest.main()

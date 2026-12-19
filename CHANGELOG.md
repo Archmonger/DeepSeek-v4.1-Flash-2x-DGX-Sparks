@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Patch `0115`**: Keep a long prompt's prefill work when its client gives up. A started prompt cancelled before its prefill finishes is now snapshotted at the grid row it reached before its stream is discarded (rounds planner `leaving` hook, `core/lane_host_end.zig` `takeCancels`), so a retry of the same prompt resumes there instead of from row 0. Add opt-in `PREFILL_SAVE_ROWS` (`TF_DSV41_PREFILL_SAVE_ROWS`, unset/`0` = off, else a multiple of `16`, at least `64`): rolling prompt checkpoints every N rows while a prompt prefills, keeping only the deepest per prompt (`sessions/store.zig` `rollCheckpoint` retires the previous one from RAM and NVMe unless a delta stacks on it) so they do not crowd other conversations out of the LRU disk tier. Checkpoints are ordinary prompt entries: they park to and restore from the session disk, and a checkpoint that would fall inside an image is skipped. The session tier's compatibility identity is unchanged, so saved sessions stay valid across the upgrade. `TF_DSV41_PREFILL_ROWS` (the prefill piece size) is unchanged.
+
 - **Patch `0111`**: Recover `<tool_call>NAME{...}</tool_call>` and absorb adjacent `<tool_call>` wrappers around DSML in whole and streamed chat replies without changing tool validation or grammar selection.
 
 ## 2026-12-19 (v1.4.6)

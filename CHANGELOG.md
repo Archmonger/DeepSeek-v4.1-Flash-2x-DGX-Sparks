@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Patch `0111`**: Recover `<tool_call>NAME{...}</tool_call>` and absorb adjacent `<tool_call>` wrappers around DSML in whole and streamed chat replies without changing tool validation or grammar selection.
+
 ## 2026-12-19 (v1.4.6)
 
 - **Runtime memory guardrails (`scripts/config.sh`, `start.sh`):** Keep the existing `4.0 GiB` boot gate (`FLOOR_HARD_GIB=2.0`, `SERVE_DIP_GIB=2.0`, `POST_BOOT_GIB` unset) while raising default runtime ceilings away from `MEMGUARD_GIB=2.0`: `GRAPH_FLOOR_GIB=3.5` (derived `max(3.5, FLOOR_HARD_GIB+0.0625, PF_WS_FLOOR_GIB+0.125)` instead of inheriting `2.125 GiB`), `PF_WS_FLOOR_GIB=3.0` (`max(3.0, FLOOR_HARD_GIB)`), `GRAPHS_MAX=24` (up to `48` split row graphs instead of `96`), `PROGRAMS_MAX=64` (instead of `128`), and `VISION_MALLOC_TUNING=1` by default. Exposes opt-in `DRAFT_GRAPHS_MAX` and `VISION_IDLE_UNLOAD_S` (PR [#254](https://github.com/MiaAI-Lab/DeepSeek-V4.1-Flash-1214-2x-DGX-Sparks/pull/254)), preserves raw `TF_DSV41_*` override precedence, warns when `CONTEXT < 1048576` leaves `POOL_TOKENS` at its `1.5M` default, and requires **no Docker/Zig image rebuild** (`image_hash` and `prepared_state` unchanged).

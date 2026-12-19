@@ -536,7 +536,7 @@ detect_links() {
         ]:
             with self.subTest(case=label):
                 (self.sim / "worker_mem_gb").write_text(f"{worker_gb:.1f}\n")
-                code, out = self.run_script(["start.sh"], {**base, **extra})
+                code, out = self.run_script(["start.sh"], {**base, **extra, "HERE_GB": f"{host_gb:.1f}"})
                 self.assertEqual(code, 0, out)
                 address = expected_host + ":18951"
                 sidecar = [s for s in out.splitlines() if "[dry-run] vision sidecar" in s]

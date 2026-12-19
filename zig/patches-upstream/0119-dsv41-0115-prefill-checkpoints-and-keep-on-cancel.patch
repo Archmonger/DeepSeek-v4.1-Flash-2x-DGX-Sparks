@@ -305,15 +305,15 @@ index 85f12cd91..24bb527f1 100644
          x.pieces_run += 1;
      }
 diff --git a/zig/src/families/deepseek_v41/env_validate_test.zig b/zig/src/families/deepseek_v41/env_validate_test.zig
-index cf820207f..7721a97af 100644
+index d9f1492b7..537d9f129 100644
 --- a/zig/src/families/deepseek_v41/env_validate_test.zig
 +++ b/zig/src/families/deepseek_v41/env_validate_test.zig
 @@ -50,7 +50,7 @@ test "DeepSeek strict env: the shared table holds every runtime setting in its f
          try t.expect(std.mem.startsWith(u8, r.name, "TF_DSV41_") or std.mem.eql(u8, r.name, "TF_EXPERIMENTAL") or std.mem.eql(u8, r.name, "TF_TP_KERNEL_IMAGE") or std.mem.eql(u8, r.name, "TF_SESSIONS_DISK_URING"));
          counts[@backingInt(group(r))] += 1;
      };
--    try t.expectEqual([4]usize{ 124, 75, 45, 54 }, counts);
-+    try t.expectEqual([4]usize{ 124, 76, 45, 54 }, counts);
+-    try t.expectEqual([4]usize{ 127, 75, 45, 55 }, counts);
++    try t.expectEqual([4]usize{ 127, 76, 45, 55 }, counts);
      try t.expectEqual(e.Kind.path, e.rule("TF_DSV41_LAYER_HASH").kind);
  }
  
@@ -630,10 +630,10 @@ index cabd079cd..7fd6f2389 100644
          try s.store.settleAll();
          s.stats.spills += spills.len;
 diff --git a/zig/src/platform/environment_dsv41_rules.zig b/zig/src/platform/environment_dsv41_rules.zig
-index 8ec73002c..d4460d165 100644
+index a748971e4..6b5f987d1 100644
 --- a/zig/src/platform/environment_dsv41_rules.zig
 +++ b/zig/src/platform/environment_dsv41_rules.zig
-@@ -117,6 +117,7 @@ pub const rules = [_]Rule{
+@@ -120,6 +120,7 @@ pub const rules = [_]Rule{
      .{ .name = "TF_DSV41_BATCH_SHORT", .scope = .dsv41, .kind = .u64, .trim = " ", .forms = "a whole unsigned 64-bit token count" },
      .{ .name = "TF_DSV41_LONG_PROMPT", .scope = .dsv41, .kind = .u64, .trim = " ", .min = 1, .forms = "a whole token count of at least 1" },
      .{ .name = "TF_DSV41_PREFILL_CONCURRENT", .scope = .dsv41, .kind = .u64, .trim = " ", .forms = "a whole unsigned 64-bit prompt count" },
@@ -827,5 +827,3 @@ index 03d408d58..13c407608 100644
  test "zero chat or byte budgets evict idle residency while null remains unlimited" {
      const gpa = testing.allocator;
      var tmp = testing.tmpDir(.{});
--- 
-2.47.0

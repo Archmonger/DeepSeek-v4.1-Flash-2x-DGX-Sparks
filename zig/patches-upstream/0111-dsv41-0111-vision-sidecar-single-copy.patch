@@ -18,7 +18,7 @@ No kernel, arithmetic, or wire-protocol change.
  1 file changed, 7 insertions(+), 4 deletions(-)
 
 diff --git a/zig/src/families/deepseek_v41/vision_sidecar.zig b/zig/src/families/deepseek_v41/vision_sidecar.zig
-index 883e294b..f885dce9 100644
+index 883e294b9..f885dce94 100644
 --- a/zig/src/families/deepseek_v41/vision_sidecar.zig
 +++ b/zig/src/families/deepseek_v41/vision_sidecar.zig
 @@ -173,7 +173,10 @@ pub const Sidecar = struct {
@@ -47,6 +47,3 @@ index 883e294b..f885dce9 100644
          return .{
              .pixels = pixels,
              .gh = rows,
--- 
-2.56.1
-

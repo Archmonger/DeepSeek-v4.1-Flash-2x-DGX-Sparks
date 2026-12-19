@@ -17,8 +17,20 @@ L0-L2 layers in DeepSeek-V4.1-Flash-1214).
   and gated on TF_DSV41_GM_V2 != 0 at kernel load time (o.f.gm_fp8 != null is the
   single thread-safe source of truth; zero mutable globals).
 ---
+ zig/build/dsv41_units.zig                          |   1 +
+ zig/kernels/cuda/exl3_block/x3gm_fp8.cu            |  55 ++
+ zig/kernels/cuda/exl3_block/x3gm_fp8.cuh           | 558 +++++++++++++++++++++
+ zig/src/cuda/exl3_block_exl3.zig                   |  30 ++
+ zig/src/cuda/exl3_block_x3gm.zig                   | 121 +++++
+ .../families/deepseek_v41/env_validate_test.zig    |   2 +-
+ zig/src/families/deepseek_v41/kernels.zig          |  35 ++
+ zig/src/families/deepseek_v41/kernels_replay.zig   |   2 +-
+ .../deepseek_v41/kernels_replay_experts.zig        |  76 ++-
+ zig/src/platform/environment_dsv41_rules.zig       |   1 +
+ 10 files changed, 873 insertions(+), 8 deletions(-)
+
 diff --git a/zig/build/dsv41_units.zig b/zig/build/dsv41_units.zig
-index 5f3efbcb..f8738511 100644
+index 5f3efbcbd..f8738511a 100644
 --- a/zig/build/dsv41_units.zig
 +++ b/zig/build/dsv41_units.zig
 @@ -36,6 +36,7 @@ pub const units = [_]cuda_build.Kernel{
@@ -31,7 +43,7 @@ index 5f3efbcb..f8738511 100644
  /// The release-format set (release_fp8 checkpoints): sm_121a's block-scaled mma only, IEEE glue arithmetic.
 diff --git a/zig/kernels/cuda/exl3_block/x3gm_fp8.cu b/zig/kernels/cuda/exl3_block/x3gm_fp8.cu
 new file mode 100644
-index 00000000..2f715934
+index 000000000..2f715934c
 --- /dev/null
 +++ b/zig/kernels/cuda/exl3_block/x3gm_fp8.cu
 @@ -0,0 +1,55 @@
@@ -92,7 +104,7 @@ index 00000000..2f715934
 +#include "x3gm_fp8.cuh"
 diff --git a/zig/kernels/cuda/exl3_block/x3gm_fp8.cuh b/zig/kernels/cuda/exl3_block/x3gm_fp8.cuh
 new file mode 100644
-index 00000000..aa115ded
+index 000000000..aa115dedc
 --- /dev/null
 +++ b/zig/kernels/cuda/exl3_block/x3gm_fp8.cuh
 @@ -0,0 +1,558 @@
@@ -655,7 +667,7 @@ index 00000000..aa115ded
 +
 +}  // extern "C"
 diff --git a/zig/src/cuda/exl3_block_exl3.zig b/zig/src/cuda/exl3_block_exl3.zig
-index 9fb63a2b..f570b3d6 100644
+index c94e9cb10..ea980c763 100644
 --- a/zig/src/cuda/exl3_block_exl3.zig
 +++ b/zig/src/cuda/exl3_block_exl3.zig
 @@ -92,6 +92,7 @@ pub const v3_variants = gmk.v3_variants;
@@ -716,7 +728,7 @@ index 9fb63a2b..f570b3d6 100644
  fn gmResolve(m: cuda.Module, name: [:0]const u8, shape: GmShape, optin: u32) !Gm {
      const f = try m.function(name);
      const ok = try fitShared(f, name, shape.smem, optin);
-@@ -463,6 +477,10 @@ pub const Ops = struct {
+@@ -467,6 +481,10 @@ pub const Ops = struct {
      pub const gm3Down = gmk.gm3Down;
      pub const gmPlan = gmk.gmPlan;
      pub const gmDequant = gmk.gmDequant;
@@ -727,7 +739,7 @@ index 9fb63a2b..f570b3d6 100644
  
      pub fn gmLaunch(o: Ops, g: Gm, args: GmArgs, ticket: bool) !void {
          if (g.per_sm == 0) return error.Unsupported; // "the configuration does not fit an SM"
-@@ -474,6 +492,18 @@ pub const Ops = struct {
+@@ -478,6 +496,18 @@ pub const Ops = struct {
          const sms = if (gm_sms_cap > 0) @min(o.sms, gm_sms_cap) else o.sms;
          try go(g.f, o.s, .{ sms * g.per_sm, 1, 1 }, g.threads, g.smem, false, &a);
      }
@@ -747,7 +759,7 @@ index 9fb63a2b..f570b3d6 100644
  
  test "ranges as dispatch_ranges and TF_RANGES pick them" {
 diff --git a/zig/src/cuda/exl3_block_x3gm.zig b/zig/src/cuda/exl3_block_x3gm.zig
-index 6b3cb6a7..dd6328da 100644
+index 6b3cb6a72..dd6328da5 100644
 --- a/zig/src/cuda/exl3_block_x3gm.zig
 +++ b/zig/src/cuda/exl3_block_x3gm.zig
 @@ -96,6 +96,11 @@ pub fn gmV3() !bool {
@@ -883,20 +895,20 @@ index 6b3cb6a7..dd6328da 100644
 +    try std.testing.expectEqual(GmShape{ .threads = 256, .smem = 36864 }, gmFp8Shape(1, 1, .{ 1, 8, 4, 4, 8 }));
 +}
 diff --git a/zig/src/families/deepseek_v41/env_validate_test.zig b/zig/src/families/deepseek_v41/env_validate_test.zig
-index cf820207..13d3aed1 100644
+index 537d9f129..970dc74f0 100644
 --- a/zig/src/families/deepseek_v41/env_validate_test.zig
 +++ b/zig/src/families/deepseek_v41/env_validate_test.zig
 @@ -50,7 +50,7 @@ test "DeepSeek strict env: the shared table holds every runtime setting in its f
          try t.expect(std.mem.startsWith(u8, r.name, "TF_DSV41_") or std.mem.eql(u8, r.name, "TF_EXPERIMENTAL") or std.mem.eql(u8, r.name, "TF_TP_KERNEL_IMAGE") or std.mem.eql(u8, r.name, "TF_SESSIONS_DISK_URING"));
          counts[@backingInt(group(r))] += 1;
      };
--    try t.expectEqual([4]usize{ 124, 75, 45, 54 }, counts);
-+    try t.expectEqual([4]usize{ 125, 75, 45, 54 }, counts);
+-    try t.expectEqual([4]usize{ 127, 76, 45, 55 }, counts);
++    try t.expectEqual([4]usize{ 128, 76, 45, 55 }, counts);
      try t.expectEqual(e.Kind.path, e.rule("TF_DSV41_LAYER_HASH").kind);
  }
  
 diff --git a/zig/src/families/deepseek_v41/kernels.zig b/zig/src/families/deepseek_v41/kernels.zig
-index f80667a9..8aa5f3cb 100644
+index c48abf8ab..60fc8b1ad 100644
 --- a/zig/src/families/deepseek_v41/kernels.zig
 +++ b/zig/src/families/deepseek_v41/kernels.zig
 @@ -63,6 +63,12 @@ const Lin2Blob = struct {
@@ -928,7 +940,7 @@ index f80667a9..8aa5f3cb 100644
          const list = [_][]const u8{ images.exl3_experts, images.x3ld, images.x3pf, images.x3gm, images.linear, images.x3seg, images.dense3, images.attn, images.topk, images.mhc, images.mhc_pf, images.router_gemv, images.pfdense_k8, images.pfdense_k10, images.pfdense_k12, images.pfdense_k16, images.engram_gate, images.l2pace, images.l2pf, images.x3gm_plan, images.topk_keys, images.pointwise, images.kvsplit, images.glue, images.x3gm3, images.pfglue, images.router_glue, images.kv_glue, images.x3ld_epi, images.topk_b };
          comptime std.debug.assert(list.len == @typeInfo(@FieldType(Kernels, "mods")).array.len);
          var loaded: usize = 0;
-@@ -123,6 +131,8 @@ pub const Kernels = struct {
+@@ -124,6 +132,8 @@ pub const Kernels = struct {
          k.sms = @intCast(try ctx.attribute(.multiprocessor_count));
          k.pfd_fp8_scratch = try ops.PfdFp8Scratch.create();
          errdefer if (k.pfd_fp8_scratch) |sc| sc.deinit();
@@ -937,7 +949,7 @@ index f80667a9..8aa5f3cb 100644
          try k.loadLin2(d, blk: {
              var lm = try dense.lin2ModeWk(env("TF_DSV41_LIN2"), env("TF_DSV41_LIN2_PF"), env("TF_DSV41_LIN2_WK"));
              lm.cluster = try dense.lin2Cluster(env("TF_DSV41_LIN2_CLUSTER"));
-@@ -135,6 +145,30 @@ pub const Kernels = struct {
+@@ -136,6 +146,30 @@ pub const Kernels = struct {
          return k;
      }
  
@@ -968,7 +980,7 @@ index f80667a9..8aa5f3cb 100644
      /// TF_DSV41_LIN2: lin2.cu's module and instances (dense.Ops); refused when the build has no lin2 fatbin.
      pub fn loadLin2(k: *Kernels, d: *const cuda.Driver, mode: dense.Lin2Mode) !void {
          if (!mode.lanes and !mode.linear and !mode.cluster) return;
-@@ -181,6 +215,7 @@ pub const Kernels = struct {
+@@ -182,6 +216,7 @@ pub const Kernels = struct {
      pub fn deinit(k: *Kernels) void {
          if (k.plain_blas) |pb| pb.deinit();
          if (k.pfd_fp8_scratch) |sc| sc.deinit();
@@ -977,7 +989,7 @@ index f80667a9..8aa5f3cb 100644
          if (k.dense.lin2) |*l| l.module.unload();
          for (&k.mods) |*m| m.unload();
 diff --git a/zig/src/families/deepseek_v41/kernels_replay.zig b/zig/src/families/deepseek_v41/kernels_replay.zig
-index da6ac088..8e4e4c5d 100644
+index 8b5080f18..2a498373f 100644
 --- a/zig/src/families/deepseek_v41/kernels_replay.zig
 +++ b/zig/src/families/deepseek_v41/kernels_replay.zig
 @@ -194,7 +194,7 @@ pub fn call(k: *const Kernels, s: cuda.Stream, ext: []const u8, func: []const u8
@@ -990,7 +1002,7 @@ index da6ac088..8e4e4c5d 100644
      if (is(ext, "tf_dsv41_attn_cuda_v1")) return attnExt(k.others(s), func, args, kwargs);
      if (is(ext, "tf_dsv41_topk_b_v1") and is(func, "topk")) return topkCall(k.others(s), args, kwargs, true);
 diff --git a/zig/src/families/deepseek_v41/kernels_replay_experts.zig b/zig/src/families/deepseek_v41/kernels_replay_experts.zig
-index 19ac5392..34ddb918 100644
+index 19ac5392a..34ddb918d 100644
 --- a/zig/src/families/deepseek_v41/kernels_replay_experts.zig
 +++ b/zig/src/families/deepseek_v41/kernels_replay_experts.zig
 @@ -4,6 +4,7 @@ const std = @import("std");
@@ -1112,10 +1124,10 @@ index 19ac5392..34ddb918 100644
 +    }
 +}
 diff --git a/zig/src/platform/environment_dsv41_rules.zig b/zig/src/platform/environment_dsv41_rules.zig
-index 8ec73002..5c32284a 100644
+index 6b5f987d1..bdc1ff18f 100644
 --- a/zig/src/platform/environment_dsv41_rules.zig
 +++ b/zig/src/platform/environment_dsv41_rules.zig
-@@ -48,6 +48,7 @@ pub const rules = [_]Rule{
+@@ -51,6 +51,7 @@ pub const rules = [_]Rule{
      .{ .name = "TF_DSV41_DSPARK_FORCE_W", .scope = .dsv41, .kind = .u32, .min = 0, .max = 5, .forms = "0 (auto) or forced DSpark width 1..5 for controlled ablations" },
      .{ .name = "TF_DSV41_DSPARK_EMIT_J", .scope = .dsv41, .kind = .u32, .min = 0, .max = 5, .forms = "0 (J==W) or decoupled FULL Markov emission depth 1..W" },
      .{ .name = "TF_DSV41_PF_DENSE_FP8", .scope = .dsv41, .kind = .flag, .forms = "0 or 1" },

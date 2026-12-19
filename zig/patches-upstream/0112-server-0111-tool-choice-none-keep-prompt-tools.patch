@@ -3,21 +3,20 @@ From: Michael Jordan <jordan.mymail@gmail.com>
 Date: Fri, 18 Dec 2026 23:39:26 -0500
 Subject: [PATCH] server: 0111 keep tools in rendered prompt when tool_choice
  is none (#272)
-
 ---
  zig/src/server/anthropic.zig        |   2 +-
  zig/src/server/chat.zig             |  12 +-
  zig/src/server/deepseek_request.zig |   5 +
  zig/src/server/openai.zig           |   7 +-
  zig/src/server/prefill.zig          |   7 +-
- zig/src/server/prompt.zig           |  14 +-
- zig/src/server/stream_dsml_test.zig | 220 ++++++++++++++++++++++++++++
+ zig/src/server/prompt.zig           |  14 ++-
+ zig/src/server/stream_dsml_test.zig | 220 ++++++++++++++++++++++++++++++++++++
  zig/src/server/tokens.zig           |   2 +-
- zig/src/server/tool_specs.zig       |  13 +-
+ zig/src/server/tool_specs.zig       |  13 ++-
  9 files changed, 266 insertions(+), 16 deletions(-)
 
 diff --git a/zig/src/server/anthropic.zig b/zig/src/server/anthropic.zig
-index 31df8922..3c731b01 100644
+index 31df89222..3c731b01c 100644
 --- a/zig/src/server/anthropic.zig
 +++ b/zig/src/server/anthropic.zig
 @@ -57,7 +57,7 @@ fn countTokens(srv: *Server, cx: *Cx, chat: Value, client_thinking: bool) errors
@@ -30,7 +29,7 @@ index 31df8922..3c731b01 100644
      const msgs = try @import("deferred_tools.zig").resolve(cx, normalized, chat.get("tools"), srv.text.deferred_native);
      const explicit_off = client_thinking and !(thinking.enable orelse true);
 diff --git a/zig/src/server/chat.zig b/zig/src/server/chat.zig
-index 93138449..958f602e 100644
+index 931384495..958f602ea 100644
 --- a/zig/src/server/chat.zig
 +++ b/zig/src/server/chat.zig
 @@ -37,7 +37,10 @@ pub const Input = struct {
@@ -75,7 +74,7 @@ index 93138449..958f602e 100644
          .images = rendered.images,
          .audios = rendered.audios,
 diff --git a/zig/src/server/deepseek_request.zig b/zig/src/server/deepseek_request.zig
-index 5f6ee4a0..3979e2a3 100644
+index 5f6ee4a02..3979e2a36 100644
 --- a/zig/src/server/deepseek_request.zig
 +++ b/zig/src/server/deepseek_request.zig
 @@ -49,3 +49,8 @@ pub fn active(cx: *errors.Cx, value: ?json.Value, choice: ?json.Value) errors.Re
@@ -88,7 +87,7 @@ index 5f6ee4a0..3979e2a3 100644
 +    return @import("tool_specs.zig").rendered(cx, value, choice);
 +}
 diff --git a/zig/src/server/openai.zig b/zig/src/server/openai.zig
-index 0f66b0db..5d420d73 100644
+index 0f66b0dbc..5d420d73f 100644
 --- a/zig/src/server/openai.zig
 +++ b/zig/src/server/openai.zig
 @@ -137,7 +137,12 @@ pub fn plan(srv: *Server, cx: *Cx, is_chat: bool, raw: Value, format: ?[]const u
@@ -106,7 +105,7 @@ index 0f66b0db..5d420d73 100644
      } else if (body.get("messages")) |m| if (m == .array and m.array.len > 0) {
          input.messages = try messages.normalizeWith(cx, m, "system", srv.needs_user_after_tool, srv.media());
 diff --git a/zig/src/server/prefill.zig b/zig/src/server/prefill.zig
-index f99a14a0..26ca5e13 100644
+index f99a14a02..26ca5e13a 100644
 --- a/zig/src/server/prefill.zig
 +++ b/zig/src/server/prefill.zig
 @@ -80,13 +80,14 @@ fn cut(whole: model_text.Rendered, marked: []const u8, text: []const u8) ?usize
@@ -128,7 +127,7 @@ index f99a14a0..26ca5e13 100644
  }
  
 diff --git a/zig/src/server/prompt.zig b/zig/src/server/prompt.zig
-index 50542690..9969b40b 100644
+index 50542690c..9969b40b7 100644
 --- a/zig/src/server/prompt.zig
 +++ b/zig/src/server/prompt.zig
 @@ -272,8 +272,9 @@ fn memoKey(srv: *Server, cx: *Cx, input: chat.Input, thinking: bool, effort: ?[]
@@ -170,7 +169,7 @@ index 50542690..9969b40b 100644
  }
  
 diff --git a/zig/src/server/stream_dsml_test.zig b/zig/src/server/stream_dsml_test.zig
-index 14eb30a7..4d08a2d5 100644
+index 14eb30a72..4d08a2d5e 100644
 --- a/zig/src/server/stream_dsml_test.zig
 +++ b/zig/src/server/stream_dsml_test.zig
 @@ -354,3 +354,223 @@ test "DSML opener in prose or without a length-limited tool request is still tex
@@ -398,7 +397,7 @@ index 14eb30a7..4d08a2d5 100644
 +    try std.testing.expect(cap.last_prompt.len > 6);
 +}
 diff --git a/zig/src/server/tokens.zig b/zig/src/server/tokens.zig
-index 9f860d90..769e7528 100644
+index 9f860d908..769e7528c 100644
 --- a/zig/src/server/tokens.zig
 +++ b/zig/src/server/tokens.zig
 @@ -28,7 +28,7 @@ pub fn messageIds(srv: *Server, cx: *Cx, body: Value) errors.Refused![]const u32
@@ -411,7 +410,7 @@ index 9f860d90..769e7528 100644
          else => |x| return x,
      };
 diff --git a/zig/src/server/tool_specs.zig b/zig/src/server/tool_specs.zig
-index 15bdbe9b..062e811b 100644
+index 15bdbe9b2..062e811bf 100644
 --- a/zig/src/server/tool_specs.zig
 +++ b/zig/src/server/tool_specs.zig
 @@ -72,8 +72,17 @@ fn namedKind(a: Allocator, c: Value) Allocator.Error![]const u8 {
@@ -442,6 +441,3 @@ index 15bdbe9b..062e811b 100644
      if (specs.len == 0) {
          if (try choiceRequiresCall(cx.a, choice)) return cx.other("tool_choice requires a tool call, but the request offers no tools");
          return &.{};
--- 
-2.53.0
-

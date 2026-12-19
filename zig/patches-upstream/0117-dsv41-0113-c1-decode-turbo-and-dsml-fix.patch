@@ -1,5 +1,23 @@
+---
+ zig/kernels/cuda/deepseek_v41/router_gemv.cu       |  48 ++++++--
+ zig/kernels/cuda/deepseek_v41/router_narrow.cuh    | 131 ++++++++++++---------
+ zig/kernels/cuda/deepseek_v41/sampling.cu          |  56 ++++++---
+ zig/kernels/cuda/exl3_block/x3ld_epi.cu            |  66 ++++++++---
+ zig/src/cuda/exl3_block_exl3.zig                   |   6 +-
+ zig/src/families/deepseek_v41/block_moe.zig        |   9 +-
+ zig/src/families/deepseek_v41/block_prefetch.zig   |   2 +
+ zig/src/families/deepseek_v41/block_wide.zig       |  26 ++--
+ zig/src/families/deepseek_v41/catalog_geometry.zig |   2 +-
+ zig/src/families/deepseek_v41/dspark_rows.zig      |  10 +-
+ zig/src/families/deepseek_v41/dspark_slots.zig     |   2 +-
+ .../families/deepseek_v41/dspark_slots_device.zig  |  11 +-
+ zig/src/families/deepseek_v41/kernels_ops.zig      |  14 ++-
+ zig/src/families/deepseek_v41/kernels_shapes.zig   |  10 +-
+ zig/src/families/deepseek_v41/sampling_kernels.zig |   2 +-
+ 15 files changed, 261 insertions(+), 134 deletions(-)
+
 diff --git a/zig/kernels/cuda/deepseek_v41/router_gemv.cu b/zig/kernels/cuda/deepseek_v41/router_gemv.cu
-index 221d990e..18a61221 100644
+index 221d990e1..18a612217 100644
 --- a/zig/kernels/cuda/deepseek_v41/router_gemv.cu
 +++ b/zig/kernels/cuda/deepseek_v41/router_gemv.cu
 @@ -20,7 +20,7 @@ constexpr int EPL = 16;             // experts a lane in the selection: E <= 512
@@ -94,7 +112,7 @@ index 221d990e..18a61221 100644
  template __global__ void dsv41_rg::narrow_kernel<10, 2>(const dsv41_rg::Args);
  template __global__ void dsv41_rg::narrow_kernel<12, 2>(const dsv41_rg::Args);
 diff --git a/zig/kernels/cuda/deepseek_v41/router_narrow.cuh b/zig/kernels/cuda/deepseek_v41/router_narrow.cuh
-index 2b38f41e..c55c6cf8 100644
+index 2b38f41ed..c55c6cf8e 100644
 --- a/zig/kernels/cuda/deepseek_v41/router_narrow.cuh
 +++ b/zig/kernels/cuda/deepseek_v41/router_narrow.cuh
 @@ -1,4 +1,4 @@
@@ -268,7 +286,7 @@ index 2b38f41e..c55c6cf8 100644
 +    (void)bias_warm;
  }
 diff --git a/zig/kernels/cuda/deepseek_v41/sampling.cu b/zig/kernels/cuda/deepseek_v41/sampling.cu
-index 2ca2653b..79527fa8 100644
+index 2ca2653ba..79527fa83 100644
 --- a/zig/kernels/cuda/deepseek_v41/sampling.cu
 +++ b/zig/kernels/cuda/deepseek_v41/sampling.cu
 @@ -2608,7 +2608,7 @@ struct FullSlotParam {
@@ -352,7 +370,7 @@ index 2ca2653b..79527fa8 100644
              s_cum = cum;
              s_keep = keep;
 diff --git a/zig/kernels/cuda/exl3_block/x3ld_epi.cu b/zig/kernels/cuda/exl3_block/x3ld_epi.cu
-index aad6774a..3143c392 100644
+index aad6774a4..3143c392a 100644
 --- a/zig/kernels/cuda/exl3_block/x3ld_epi.cu
 +++ b/zig/kernels/cuda/exl3_block/x3ld_epi.cu
 @@ -14,6 +14,36 @@ using tf_exl3_experts::fwht128;
@@ -485,7 +503,7 @@ index aad6774a..3143c392 100644
                      }
                  }
 diff --git a/zig/src/cuda/exl3_block_exl3.zig b/zig/src/cuda/exl3_block_exl3.zig
-index 9fb63a2b..d651e96c 100644
+index 9fb63a2b3..d651e96c6 100644
 --- a/zig/src/cuda/exl3_block_exl3.zig
 +++ b/zig/src/cuda/exl3_block_exl3.zig
 @@ -344,7 +344,11 @@ pub const Ops = struct {
@@ -502,7 +520,7 @@ index 9fb63a2b..d651e96c 100644
  
      /// x3pf (expert_prefill.grouped): the same Z, MTL member tiles a program.
 diff --git a/zig/src/families/deepseek_v41/block_moe.zig b/zig/src/families/deepseek_v41/block_moe.zig
-index dbf495c1..138f4967 100644
+index dbf495c1d..138f4967b 100644
 --- a/zig/src/families/deepseek_v41/block_moe.zig
 +++ b/zig/src/families/deepseek_v41/block_moe.zig
 @@ -300,11 +300,12 @@ pub fn moe(e: *E, L: u32) !void {
@@ -523,7 +541,7 @@ index dbf495c1..138f4967 100644
          return;
      }
 diff --git a/zig/src/families/deepseek_v41/block_prefetch.zig b/zig/src/families/deepseek_v41/block_prefetch.zig
-index cf264c30..49678660 100644
+index cf264c306..49678660e 100644
 --- a/zig/src/families/deepseek_v41/block_prefetch.zig
 +++ b/zig/src/families/deepseek_v41/block_prefetch.zig
 @@ -44,8 +44,10 @@ pub fn l2pfSources(e: *Emitter, L: u32, site: L2Site) ![]const L2Src {
@@ -538,7 +556,7 @@ index cf264c30..49678660 100644
              const kt: u64 = @intCast(@divExact(D, 16));
              const f_budget = e.o.siteBudget(.f);
 diff --git a/zig/src/families/deepseek_v41/block_wide.zig b/zig/src/families/deepseek_v41/block_wide.zig
-index 8ba703c7..30f40d7b 100644
+index 8ba703c75..30f40d7b8 100644
 --- a/zig/src/families/deepseek_v41/block_wide.zig
 +++ b/zig/src/families/deepseek_v41/block_wide.zig
 @@ -154,16 +154,28 @@ pub fn decode(e: *E, layer: ?u32, which: []const u8, mode: anytype, in_place: bo
@@ -578,7 +596,7 @@ index 8ba703c7..30f40d7b 100644
      try std.testing.expectEqual([3]i64{ 10, 2, 0 }, routerCfg(10));
      try std.testing.expectEqual([3]i64{ 12, 2, 0 }, routerCfg(11));
 diff --git a/zig/src/families/deepseek_v41/catalog_geometry.zig b/zig/src/families/deepseek_v41/catalog_geometry.zig
-index d6f0de84..657b9a37 100644
+index d6f0de84f..657b9a379 100644
 --- a/zig/src/families/deepseek_v41/catalog_geometry.zig
 +++ b/zig/src/families/deepseek_v41/catalog_geometry.zig
 @@ -23,7 +23,7 @@ pub fn operators(f: dk.ops.Functions) void {
@@ -591,7 +609,7 @@ index d6f0de84..657b9a37 100644
          note(value, o.pfd.threads(i), o.pfd.smem(i, o.pfd.k2s[ki]), 1);
      };
 diff --git a/zig/src/families/deepseek_v41/dspark_rows.zig b/zig/src/families/deepseek_v41/dspark_rows.zig
-index e2ef4d14..d43487cc 100644
+index e2ef4d148..d43487cca 100644
 --- a/zig/src/families/deepseek_v41/dspark_rows.zig
 +++ b/zig/src/families/deepseek_v41/dspark_rows.zig
 @@ -189,7 +189,7 @@ pub fn proposeOf(msg: []const i64, valid: []const u64, out: []Member) ![]Member
@@ -628,7 +646,7 @@ index e2ef4d14..d43487cc 100644
      return .{ .ms = ms_out[0..k], .params = params_out[0..k], .at = at, .width = width, .emit_j = emit_j, .compact = compact };
  }
 diff --git a/zig/src/families/deepseek_v41/dspark_slots.zig b/zig/src/families/deepseek_v41/dspark_slots.zig
-index 6af005bd..6b83b7c3 100644
+index 6af005bdc..6b83b7c3e 100644
 --- a/zig/src/families/deepseek_v41/dspark_slots.zig
 +++ b/zig/src/families/deepseek_v41/dspark_slots.zig
 @@ -681,7 +681,7 @@ pub const SlotPass = struct {
@@ -641,7 +659,7 @@ index 6af005bd..6b83b7c3 100644
                  try x.dev.?.settle();
                  return;
 diff --git a/zig/src/families/deepseek_v41/dspark_slots_device.zig b/zig/src/families/deepseek_v41/dspark_slots_device.zig
-index 170d4061..8ccca80c 100644
+index 170d40610..8ccca80c9 100644
 --- a/zig/src/families/deepseek_v41/dspark_slots_device.zig
 +++ b/zig/src/families/deepseek_v41/dspark_slots_device.zig
 @@ -33,7 +33,7 @@ fn resolveTopP(sampled: bool, top_p: f64) f64 {
@@ -688,7 +706,7 @@ index 170d4061..8ccca80c 100644
      }
      b.full = use_full;
 diff --git a/zig/src/families/deepseek_v41/kernels_ops.zig b/zig/src/families/deepseek_v41/kernels_ops.zig
-index 73c3de5e..4757af99 100644
+index 73c3de5e6..4757af994 100644
 --- a/zig/src/families/deepseek_v41/kernels_ops.zig
 +++ b/zig/src/families/deepseek_v41/kernels_ops.zig
 @@ -34,7 +34,7 @@ pub const Functions = struct {
@@ -727,7 +745,7 @@ index 73c3de5e..4757af99 100644
              const ni = std.mem.indexOfScalar(u32, &rg.narrow, nw).?;
              return o.go(o.f.narrow[ri][ni], .{ (E + nw - 1) / nw, (R + rt - 1) / rt, 1 }, nw * 32, 0, null, &args);
 diff --git a/zig/src/families/deepseek_v41/kernels_shapes.zig b/zig/src/families/deepseek_v41/kernels_shapes.zig
-index e2e9d731..e15fd72c 100644
+index e2e9d7317..e15fd72c7 100644
 --- a/zig/src/families/deepseek_v41/kernels_shapes.zig
 +++ b/zig/src/families/deepseek_v41/kernels_shapes.zig
 @@ -281,7 +281,7 @@ pub const rg = struct {
@@ -755,7 +773,7 @@ index e2e9d731..e15fd72c 100644
          if (a.group != 0 and (a.select == 0 or !is_narrow or R > rt or a.GE < 1 or a.GE > GE_MAX)) return error.Shape;
      }
 diff --git a/zig/src/families/deepseek_v41/sampling_kernels.zig b/zig/src/families/deepseek_v41/sampling_kernels.zig
-index 2cd2844c..af2266d8 100644
+index 2cd2844c4..af2266d84 100644
 --- a/zig/src/families/deepseek_v41/sampling_kernels.zig
 +++ b/zig/src/families/deepseek_v41/sampling_kernels.zig
 @@ -59,7 +59,7 @@ pub const Functions = struct {
@@ -767,170 +785,3 @@ index 2cd2844c..af2266d8 100644
      };
  
      pub const EmcFns = struct {
-diff --git a/zig/src/server/tool_dsml.zig b/zig/src/server/tool_dsml.zig
-index 296f6269..d864ddf7 100644
---- a/zig/src/server/tool_dsml.zig
-+++ b/zig/src/server/tool_dsml.zig
-@@ -100,6 +100,43 @@ pub fn allFiniteFloats(v: Value) bool {
-     };
- }
- 
-+pub const Aborted = union(enum) { no, wait, skip: usize };
-+
-+/// Detects a self-aborted orphan parameter opener like ``<｜DSML｜ parameter name<|/dev/null>`` (no ``="``)
-+/// so a subsequent valid parameter inside the same ``<invoke>`` can still be recovered cleanly.
-+pub fn abortedParamEnd(text: []const u8, i: usize, sp: *const Spelling) Aborted {
-+    if (sp.param_open.len < 3) return .no;
-+    const prefix = sp.param_open[0 .. sp.param_open.len - 2]; // strips trailing ``="``
-+    const rest = text[i..];
-+    if (!std.mem.startsWith(u8, rest, prefix)) return .no;
-+    if (std.mem.startsWith(u8, rest, sp.param_open)) return .no; // valid opener handled normally
-+    const after = prefix.len;
-+    if (after >= rest.len) return .wait;
-+    if (rest[after] == '=' or rest[after] == '"') return .no; // malformed key/flag stays rejected
-+    const lim = @min(rest.len, after + 64);
-+    for (rest[after..lim], after..) |c, off| {
-+        if (c == '>') return .{ .skip = i + off + 1 };
-+        if (c == '=' or c == '"' or c == '\n' or c == '\r') return .no;
-+    }
-+    return if (rest.len < after + 64) .wait else .no;
-+}
-+
-+fn onlySpaceOrAbortedParams(s: []const u8, sp: *const Spelling) bool {
-+    var i: usize = 0;
-+    while (i < s.len) {
-+        const sp_n = reply_text.spaceAt(s, i);
-+        if (sp_n > 0) {
-+            i += sp_n;
-+            continue;
-+        }
-+        switch (abortedParamEnd(s, i, sp)) {
-+            .skip => |next| i = next,
-+            else => return false,
-+        }
-+    }
-+    return true;
-+}
-+
- const ParamKind = enum { string, typed, inferred };
- 
- /// Parses the parameters inside a single DSML ``<invoke>`` body; returns null if any parameter is malformed.
-@@ -151,7 +188,9 @@ fn parseInvokeBody(a: Allocator, body: []const u8, sp: *const Spelling) Allocato
-         }
-     }
-     try residue.appendSlice(a, body[kept..]);
--    if (!allSpace(residue.items)) return null;
-+    if (!allSpace(residue.items)) {
-+        if (arguments.count() == 0 or !onlySpaceOrAbortedParams(residue.items, sp)) return null;
-+    }
-     return arguments;
- }
- 
-diff --git a/zig/src/server/tool_dsml_reply_test.zig b/zig/src/server/tool_dsml_reply_test.zig
-index 89bce3f5..36c0f7bf 100644
---- a/zig/src/server/tool_dsml_reply_test.zig
-+++ b/zig/src/server/tool_dsml_reply_test.zig
-@@ -249,3 +249,23 @@ test "DSML cross-chunk rollback on inferred NaN/1e400 never expands empty output
-         try std.testing.expect(streamer.state == .abort);
-     }
- }
-+
-+test "DSML recovers invoke when aborted orphan parameter opener precedes valid parameters (0113)" {
-+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
-+    defer arena.deinit();
-+    const a = arena.allocator();
-+    const body = try chatBody(a, t.tools_text, ",\"max_tokens\":2000");
-+    const sp = &spellings[1];
-+    const orphan = "<\u{ff5c}DSML\u{ff5c} parameter name<|/dev/null> ";
-+    const inv = try std.mem.concat(a, u8, &.{
-+        sp.invoke_open, "lookup\">", orphan,
-+        sp.param_open, "q\" string=\"true\">ok", sp.param_close,
-+        sp.invoke_close,
-+    });
-+    const seen = try both(a, try t.block(a, sp, &.{inv}), body, false);
-+    try std.testing.expectEqual(@as(usize, 1), seen[0].calls);
-+    try std.testing.expectEqualStrings("{\"q\":\"ok\"}", seen[0].args);
-+    try std.testing.expectEqualStrings("tool_calls", seen[0].finish);
-+    try std.testing.expectEqualStrings("{\"q\":\"ok\"}", seen[1].args);
-+    try std.testing.expectEqualStrings("tool_calls", seen[1].finish);
-+}
-diff --git a/zig/src/server/tool_dsml_stream.zig b/zig/src/server/tool_dsml_stream.zig
-index 21eafc2e..1e87973e 100644
---- a/zig/src/server/tool_dsml_stream.zig
-+++ b/zig/src/server/tool_dsml_stream.zig
-@@ -34,6 +34,7 @@ pub const Dsml = struct {
-     flushed: bool = false, // true once deltas from this block were already flushed on an earlier chunk
-     index_start: i64 = -1,
-     streamed_start: bool = false,
-+    skipped_orphan: bool = false,
- };
- 
- /// The reply's ``text`` so far: the deltas the open DSML block adds, and what the Streamer should do next.
-@@ -99,6 +100,7 @@ fn name(s: anytype, text: []const u8, out: *std.ArrayList(Value)) Allocator.Erro
-     try s.begin(d.name, out);
-     d.sent += 1;
-     d.at = at + 2;
-+    d.skipped_orphan = false;
-     d.stage = .params;
-     return .more;
- }
-@@ -116,12 +118,22 @@ fn params(s: anytype, text: []const u8, out: *std.ArrayList(Value)) Allocator.Er
-         return .more;
-     }
-     if (close == .whole) {
-+        if (d.skipped_orphan and !s.args_open) return .invalid;
-         try send(s, out, if (s.args_open) "}" else "{}");
-         d.at = i + d.sp.invoke_close.len;
-         d.stage = .invokes;
-         return .more;
-     }
--    return if (param == .part or close == .part) .wait else .rejected;
-+    if (param == .part or close == .part) return .wait;
-+    switch (tool_dsml.abortedParamEnd(text, i, d.sp)) {
-+        .skip => |next| {
-+            d.skipped_orphan = true;
-+            d.at = next;
-+            return .more;
-+        },
-+        .wait => return .wait,
-+        .no => return .rejected,
-+    }
- }
- 
- /// A parameter's key: the bytes to the first quote, then its ``string`` flag; its JSON key goes out.
-diff --git a/zig/src/server/tool_dsml_stream_test.zig b/zig/src/server/tool_dsml_stream_test.zig
-index e1270f0e..1c4d05ed 100644
---- a/zig/src/server/tool_dsml_stream_test.zig
-+++ b/zig/src/server/tool_dsml_stream_test.zig
-@@ -347,3 +347,31 @@ test "a cut DSML value replays from the stream; a cut before the invoke name mak
-         try std.testing.expectEqualStrings(case[1], try joined(a, out.items));
-     }
- }
-+
-+test "DSML recovers invoke when aborted orphan parameter opener precedes valid parameters, rejects orphan-only (0113)" {
-+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
-+    defer arena.deinit();
-+    const a = arena.allocator();
-+    const tools = try toolsOf(a);
-+    const sp = &spellings[1];
-+    const orphan = "<\u{ff5c}DSML\u{ff5c} parameter name<|/dev/null> ";
-+    const inv_ok = try std.mem.concat(a, u8, &.{
-+        sp.invoke_open, "lookup\">", orphan,
-+        sp.param_open, "q\" string=\"true\">ok", sp.param_close,
-+        sp.invoke_close,
-+    });
-+    const text_ok = try block(a, sp, &.{inv_ok});
-+    try std.testing.expectEqualStrings("{\"q\":\"ok\"}", try joined(a, try bytewise(a, tools, text_ok)));
-+    const w_ok = try whole(a, tools, text_ok);
-+    try std.testing.expectEqualStrings("lookup ", w_ok.names);
-+    try std.testing.expectEqualStrings("{\"q\":\"ok\"}", w_ok.args);
-+
-+    const inv_bad = try std.mem.concat(a, u8, &.{ sp.invoke_open, "lookup\">", orphan, sp.invoke_close });
-+    const text_bad = try block(a, sp, &.{inv_bad});
-+    const w_bad = try whole(a, tools, text_bad);
-+    try std.testing.expectEqualStrings("", w_bad.names);
-+    var s = try Streamer.init(a, tools);
-+    var out: std.ArrayList(Value) = .empty;
-+    for (1..text_bad.len + 1) |k| _ = try s.feed(text_bad[0..k], &out);
-+    try std.testing.expect(s.state == .abort);
-+}

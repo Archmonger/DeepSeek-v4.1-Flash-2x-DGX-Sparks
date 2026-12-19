@@ -3,17 +3,16 @@ From: Michael Jordan <jordan.mymail@gmail.com>
 Date: Fri, 18 Dec 2026 22:51:26 -0500
 Subject: [PATCH] server: 0111 support unspaced function_calls params and
  nested DSML in values (#266)
-
 ---
  zig/src/server/reply_text.zig            |  10 +-
- zig/src/server/tool_dsml.zig             | 405 ++++++++++++++++++-----
- zig/src/server/tool_dsml_reply_test.zig  |  96 ++++++
- zig/src/server/tool_dsml_stream.zig      | 186 ++++++++---
+ zig/src/server/tool_dsml.zig             | 405 +++++++++++++++++++++++++------
+ zig/src/server/tool_dsml_reply_test.zig  |  96 ++++++++
+ zig/src/server/tool_dsml_stream.zig      | 186 ++++++++++----
  zig/src/server/tool_dsml_stream_test.zig |   6 +-
  5 files changed, 582 insertions(+), 121 deletions(-)
 
 diff --git a/zig/src/server/reply_text.zig b/zig/src/server/reply_text.zig
-index a4e29ed8..b1d4e57f 100644
+index a4e29ed86..b1d4e57f9 100644
 --- a/zig/src/server/reply_text.zig
 +++ b/zig/src/server/reply_text.zig
 @@ -280,14 +280,20 @@ pub fn hideInto(a: Allocator, out: *std.ArrayList(u8), text: []const u8, finishe
@@ -40,7 +39,7 @@ index a4e29ed8..b1d4e57f 100644
          code.jumpTo(pos);
      }
 diff --git a/zig/src/server/tool_dsml.zig b/zig/src/server/tool_dsml.zig
-index 296f6269..087174f6 100644
+index 296f6269d..087174f65 100644
 --- a/zig/src/server/tool_dsml.zig
 +++ b/zig/src/server/tool_dsml.zig
 @@ -1,4 +1,4 @@
@@ -497,7 +496,7 @@ index 296f6269..087174f6 100644
      return out.items;
  }
 diff --git a/zig/src/server/tool_dsml_reply_test.zig b/zig/src/server/tool_dsml_reply_test.zig
-index 89bce3f5..4a998bd5 100644
+index 89bce3f53..4a998bd55 100644
 --- a/zig/src/server/tool_dsml_reply_test.zig
 +++ b/zig/src/server/tool_dsml_reply_test.zig
 @@ -249,3 +249,99 @@ test "DSML cross-chunk rollback on inferred NaN/1e400 never expands empty output
@@ -601,7 +600,7 @@ index 89bce3f5..4a998bd5 100644
 +    try std.testing.expectEqualStrings("stop", seen_m[0].finish);
 +}
 diff --git a/zig/src/server/tool_dsml_stream.zig b/zig/src/server/tool_dsml_stream.zig
-index 21eafc2e..b02046b1 100644
+index 21eafc2ed..b02046b10 100644
 --- a/zig/src/server/tool_dsml_stream.zig
 +++ b/zig/src/server/tool_dsml_stream.zig
 @@ -20,6 +20,8 @@ pub const Stage = enum { invokes, name, params, key, value };
@@ -851,7 +850,7 @@ index 21eafc2e..b02046b1 100644
      return tail;
  }
 diff --git a/zig/src/server/tool_dsml_stream_test.zig b/zig/src/server/tool_dsml_stream_test.zig
-index e1270f0e..4fdca256 100644
+index e1270f0e9..4fdca2564 100644
 --- a/zig/src/server/tool_dsml_stream_test.zig
 +++ b/zig/src/server/tool_dsml_stream_test.zig
 @@ -228,7 +228,11 @@ pub fn lateBreaks(a: Allocator, sp: *const Spelling) ![]const []const u8 {
@@ -867,6 +866,3 @@ index e1270f0e..4fdca256 100644
          &.{ sp.open, sp.invoke_open, "lookup\">", sp.param_open, "q", q, "a", other.param_close, other_invoke.invoke_close, other.close },
      }) |parts| try out.append(a, try std.mem.concat(a, u8, parts));
      return out.items;
--- 
-2.53.0
-

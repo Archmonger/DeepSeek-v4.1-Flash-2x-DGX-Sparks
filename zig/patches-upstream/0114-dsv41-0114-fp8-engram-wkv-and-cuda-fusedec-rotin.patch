@@ -1663,14 +1663,14 @@ index d6f0de84..69ccca00 100644
  fn gm(f: dk.exl3.Gm) void {
      note(f.f, f.threads, f.smem, 1);
 diff --git a/zig/src/families/deepseek_v41/cuda_model.zig b/zig/src/families/deepseek_v41/cuda_model.zig
-index d1d7c534..fd6571d5 100644
+index d1d7c534..034c58d2 100644
 --- a/zig/src/families/deepseek_v41/cuda_model.zig
 +++ b/zig/src/families/deepseek_v41/cuda_model.zig
 @@ -258,13 +258,17 @@ pub const Model = struct {
          m.pl = try cuda_stage.buildPlan(gpa, &m.cfg, &m.pack, m.tcfg.rank, world, blocks, o, float_linear);
          try load.admitPlan(io, &m.cfg, &m.pack, &m.pl);
          const engram_wkv_shard = world > 1 and try @import("sys").environment.read(bool, "TF_DSV41_ENGRAM_WKV_SHARD", true);
-+        const engram_wkv_fp8 = m.kernels.ops.engram_fp8 != null and try @import("sys").environment.read(bool, "TF_DSV41_ENGRAM_WKV_FP8", true);
++        const engram_wkv_fp8 = m.kernels.ops.engram_fp8 != null and try @import("serve_knobs.zig").engramWkvFp8(&@import("serve_knobs.zig").env);
          m.weights = .{
              .gpa = gpa,
              .digest = false,
@@ -1917,7 +1917,7 @@ index 19fa7866..9fab7e9e 100644
 +    try o.go(f, .{ 4, rows, 1 }, 128, 0, null, &a);
 +}
 diff --git a/zig/src/families/deepseek_v41/kernels_ops.zig b/zig/src/families/deepseek_v41/kernels_ops.zig
-index 73c3de5e..7be25cb5 100644
+index 73c3de5e..f0abecf2 100644
 --- a/zig/src/families/deepseek_v41/kernels_ops.zig
 +++ b/zig/src/families/deepseek_v41/kernels_ops.zig
 @@ -86,7 +86,11 @@ pub const Functions = struct {
@@ -2037,7 +2037,7 @@ index 73c3de5e..7be25cb5 100644
      }
 +
 +    /// 0114a (TF_DSV41_ENGRAM_WKV_FP8): R<=16 streaming FP8 decode or R>16 dynamic-X FP8 QMMA.16832 GEMM.
-+    pub fn engramFp8Gemm(o: Ops, x: u64, w_packed: u64, out: u64, m: usize, n: usize, k: usize, x_rs: usize, y_rs: usize) !void {
++    pub fn engramFp8Gemm(o: Ops, plain_blas: ?*@import("plain_blas.zig").PlainBlas, x: u64, w_packed: u64, out: u64, m: usize, n: usize, k: usize, x_rs: usize, y_rs: usize) !void {
 +        if (m == 0 or n == 0 or k == 0) return;
 +        if ((k & 31) != 0) return error.Unsupported;
 +        const ef = &(o.f.engram_fp8 orelse return error.Unsupported);
@@ -2075,7 +2075,7 @@ index 73c3de5e..7be25cb5 100644
 +        var lease: ?PfdFp8Scratch.Lease = null;
 +        defer if (lease) |l| l.release();
 +        const scratch_ptr: u64 = blk: {
-+            if (o.plain_blas) |pb| {
++            if (plain_blas) |pb| {
 +                if (need <= @import("plain_blas.zig").PlainBlas.workspace_bytes) {
 +                    if (pb.workspaceFor(o.s)) |ws| break :blk ws.ptr else |_| {}
 +                }
@@ -2119,7 +2119,7 @@ index 73c3de5e..7be25cb5 100644
  
  test "pfdense shared memory and heuristic as the reference" {
 diff --git a/zig/src/families/deepseek_v41/kernels_replay.zig b/zig/src/families/deepseek_v41/kernels_replay.zig
-index da6ac088..e36dbf16 100644
+index da6ac088..8b5080f1 100644
 --- a/zig/src/families/deepseek_v41/kernels_replay.zig
 +++ b/zig/src/families/deepseek_v41/kernels_replay.zig
 @@ -206,9 +206,14 @@ pub fn call(k: *const Kernels, s: cuda.Stream, ext: []const u8, func: []const u8
@@ -2132,7 +2132,7 @@ index da6ac088..e36dbf16 100644
 +    if (is(ext, "tf_dsv41_plain_bf16") and (is(func, "gemm") or is(func, "gemm_f32") or is(func, "engram_fp8"))) {
          const c: Call = .{ .args = args, .kwargs = kwargs, .names = &.{ "x", "w", "out", "m", "n", "k", "x_rs", "y_rs" } };
 +        if (is(func, "engram_fp8")) {
-+            try k.others(s).engramFp8Gemm(try c.ptr(0), try c.ptr(1), try c.ptr(2), try c.usz(3), try c.usz(4), try c.usz(5), try c.usz(6), try c.usz(7));
++            try k.others(s).engramFp8Gemm(k.plain_blas, try c.ptr(0), try c.ptr(1), try c.ptr(2), try c.usz(3), try c.usz(4), try c.usz(5), try c.usz(6), try c.usz(7));
 +            return true;
 +        }
 +        const pb = k.plain_blas orelse return error.Unsupported;
@@ -2197,7 +2197,7 @@ index 4f307e48..d4c345e6 100644
 +    try t.expectEqual(@as(usize, 70), checked);
  }
 diff --git a/zig/src/families/deepseek_v41/multi_test.zig b/zig/src/families/deepseek_v41/multi_test.zig
-index d0d16750..96ed5ae4 100644
+index d0d16750..cfde9145 100644
 --- a/zig/src/families/deepseek_v41/multi_test.zig
 +++ b/zig/src/families/deepseek_v41/multi_test.zig
 @@ -138,6 +138,7 @@ test "DeepSeek strict env: native prefill masks both images and routes the separ
@@ -2208,7 +2208,7 @@ index d0d16750..96ed5ae4 100644
              if (!std.mem.eql(u8, c.name, "tf_dsv41_router_gemv_v2.route")) continue;
              try testing.expectEqualStrings(if (routes == 0) "L1.moe.bias_vl" else "L1.moe.bias", c.args[2].arg.t.role.weight);
              try testing.expectEqual(@as(i64, if (routes == 0) 368 else 25), c.args[0].arg.t.shape[0]);
-@@ -147,6 +148,46 @@ test "DeepSeek strict env: native prefill masks both images and routes the separ
+@@ -147,6 +148,58 @@ test "DeepSeek strict env: native prefill masks both images and routes the separ
      }
  }
  
@@ -2225,7 +2225,7 @@ index d0d16750..96ed5ae4 100644
 +    const a = arena.allocator();
 +    const cfg: Config = .{};
 +    const w = try widths(a);
-+    inline for (.{ .{ null, true }, .{ "0", false }, .{ "1", true } }) |case| {
++    for ([_]struct { ?[*:0]const u8, bool }{ .{ null, true }, .{ "0", false }, .{ "1", true } }) |case| {
 +        if (case[0]) |val| {
 +            try testing.expectEqual(@as(c_int, 0), env.setenv("TF_DSV41_CUDA_FUSE_DEC", val, 1));
 +        } else {
@@ -2250,6 +2250,18 @@ index d0d16750..96ed5ae4 100644
 +            try testing.expectEqual(@as(usize, 1), seen);
 +        }
 +    }
++}
++
++test "TF_DSV41_ENGRAM_WKV_FP8 defaults to off (opt-in) and honors 0/1" {
++    const env = @import("sys").env;
++    const sk = @import("serve_knobs.zig");
++    _ = env.unsetenv("TF_DSV41_ENGRAM_WKV_FP8");
++    defer _ = env.unsetenv("TF_DSV41_ENGRAM_WKV_FP8");
++    try testing.expectEqual(false, try sk.engramWkvFp8(&sk.env));
++    try testing.expectEqual(@as(c_int, 0), env.setenv("TF_DSV41_ENGRAM_WKV_FP8", "0", 1));
++    try testing.expectEqual(false, try sk.engramWkvFp8(&sk.env));
++    try testing.expectEqual(@as(c_int, 0), env.setenv("TF_DSV41_ENGRAM_WKV_FP8", "1", 1));
++    try testing.expectEqual(true, try sk.engramWkvFp8(&sk.env));
 +}
 +
  test "a one-segment run is the one-segment program (full mode without the head, and CED's encoder pass)" {
@@ -2278,16 +2290,21 @@ index 646de351..0c6597a3 100644
              if (h == stream.handle) return pb.ws[i];
          }
 diff --git a/zig/src/families/deepseek_v41/serve_knobs.zig b/zig/src/families/deepseek_v41/serve_knobs.zig
-index 3d55bd5e..5c8025ee 100644
+index 3d55bd5e..2ad46341 100644
 --- a/zig/src/families/deepseek_v41/serve_knobs.zig
 +++ b/zig/src/families/deepseek_v41/serve_knobs.zig
-@@ -130,6 +130,11 @@ pub fn x3ldEpi(get: Get) !bool {
+@@ -130,6 +130,16 @@ pub fn x3ldEpi(get: Get) !bool {
      return @import("sys").environment.value(bool, "TF_DSV41_X3LD_EPI", get("TF_DSV41_X3LD_EPI"), false);
  }
  
 +/// TF_DSV41_CUDA_FUSE_DEC (0 off, unset / 1 on): native sm_121 CUDA Engram _fuse_dec epilogue.
 +pub fn cudaFuseDec(get: Get) !bool {
 +    return @import("sys").environment.value(bool, "TF_DSV41_CUDA_FUSE_DEC", get("TF_DSV41_CUDA_FUSE_DEC"), true);
++}
++
++/// TF_DSV41_ENGRAM_WKV_FP8 (unset / 0 off, 1 on): opt-in FP8 E4M3 quantization of engram.wkv on upload.
++pub fn engramWkvFp8(get: Get) !bool {
++    return @import("sys").environment.value(bool, "TF_DSV41_ENGRAM_WKV_FP8", get("TF_DSV41_ENGRAM_WKV_FP8"), false);
 +}
 +
  /// The decode R1 set (ATTN_SPLIT=4 and seven switches at 1), or TF_DSV41_R1 (wins): R1 runs whole or not at all.
@@ -2322,14 +2339,14 @@ index f10ad304..649fc144 100644
      if (f.opts.short_idx_skip) log.info("short-context indexer skip: visible-prefix iota_vis when end <= ratio * index_topk (TF_DSV41_SHORT_IDX_SKIP)", .{});
      if (f.opts.x3ld_epi) log.info("x3ld epilogues: gateup_epilogue / down_combine fused into the decode expert streamer (TF_DSV41_X3LD_EPI)", .{});
 diff --git a/zig/src/platform/environment_dsv41_rules.zig b/zig/src/platform/environment_dsv41_rules.zig
-index 8ec73002..cfaf819d 100644
+index 8ec73002..aa83b525 100644
 --- a/zig/src/platform/environment_dsv41_rules.zig
 +++ b/zig/src/platform/environment_dsv41_rules.zig
 @@ -36,6 +36,7 @@ pub const rules = [_]Rule{
      .{ .name = "TF_DSV41_L2PF_HEAD_MB", .scope = .dsv41, .kind = .real, .forms = "L2PF budget in MiB for lm_head after last layer (0 = off)" },
      .{ .name = "TF_DSV41_L2PF_ENGRAM_LATE", .scope = .dsv41, .kind = .flag, .forms = "0 or 1 (defer L1/L14 .x prefetch until after engram.wkv GEMM)" },
      .{ .name = "TF_DSV41_ENGRAM_WKV_SHARD", .scope = .dsv41, .kind = .flag, .forms = "0 or 1 (shard engram.wkv output rows across TP ranks; default 1)" },
-+    .{ .name = "TF_DSV41_ENGRAM_WKV_FP8", .scope = .dsv41, .kind = .flag, .forms = "0 or 1 (quantize engram.wkv to FP8 E4M3 + per-row FP32 scale on upload; default 1)" },
++    .{ .name = "TF_DSV41_ENGRAM_WKV_FP8", .scope = .dsv41, .kind = .flag, .forms = "0 or 1 (opt-in: quantize engram.wkv to FP8 E4M3 + per-row FP32 scale on upload; default 0)" },
      .{ .name = "TF_DSV41_DRAFT_ALPHA", .scope = .dsv41, .kind = .positive_real, .forms = "a positive finite proposal base-logit scale (default 1.0)" },
      .{ .name = "TF_DSV41_DRAFT_BETA", .scope = .dsv41, .kind = .real, .forms = "a finite proposal Markov-bias scale >= 0 (default 1.0)" },
      .{ .name = "TF_DSV41_DRAFT_ALPHA_TAIL", .scope = .dsv41, .kind = .positive_real, .forms = "a positive finite tail (step>=1) proposal base-logit scale (default TF_DSV41_DRAFT_ALPHA)" },

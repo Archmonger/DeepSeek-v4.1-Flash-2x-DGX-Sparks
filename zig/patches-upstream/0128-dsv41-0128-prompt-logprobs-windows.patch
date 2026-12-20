@@ -1,0 +1,204 @@
+From d512f1607856e1fb4f8b352ec448ee38ad1d97e2 Mon Sep 17 00:00:00 2001
+From: Mark Bakhit <16909269+Archmonger@users.noreply.github.com>
+Date: Sat, 19 Dec 2026 22:06:58 -0800
+Subject: [PATCH] dsv41: prompt_logprobs: score the prompt in decode windows
+ from row 0
+
+---
+ .../families/deepseek_v41/batch_target.zig    |  2 +-
+ zig/src/families/deepseek_v41/draft/iface.zig |  1 +
+ zig/src/families/deepseek_v41/draft/lanes.zig | 63 +++++++++++++++++--
+ zig/src/families/deepseek_v41/logprob_gpu.zig |  6 ++
+ .../families/deepseek_v41/serve_engine.zig    |  1 +
+ zig/src/families/deepseek_v41/target.zig      |  2 +-
+ 6 files changed, 68 insertions(+), 7 deletions(-)
+
+diff --git a/zig/src/families/deepseek_v41/batch_target.zig b/zig/src/families/deepseek_v41/batch_target.zig
+index a2fac0ccc8..4c16c15ffc 100644
+--- a/zig/src/families/deepseek_v41/batch_target.zig
++++ b/zig/src/families/deepseek_v41/batch_target.zig
+@@ -73,7 +73,7 @@ pub fn targetWindow(b: *Batch, segments: []const iface.Segment, choices: [][]u32
+                 try sampler.?.chooseEmc(@intCast(a), @intCast(rows.len), sg.sampling.?, sg.draws, rows, sg.emc)
+             else
+                 @memcpy(rows, picks[a..][0..rows.len]);
+-            if (sg.logprobs) |k| try lp.rows(b.f, a, rows, k, sg.logrows);
++            if (sg.logprobs) |k| try lp.rowsScored(b.f, a, rows, sg.scored, k, sg.logrows);
+             a += rows.len;
+         }
+     }
+diff --git a/zig/src/families/deepseek_v41/draft/iface.zig b/zig/src/families/deepseek_v41/draft/iface.zig
+index 3eb1d42f39..3f281a18a9 100644
+--- a/zig/src/families/deepseek_v41/draft/iface.zig
++++ b/zig/src/families/deepseek_v41/draft/iface.zig
+@@ -27,6 +27,7 @@ pub const Segment = struct {
+     masks: []const u32 = &.{}, // structured output: each row's allowed bits (rows x words, lanes/grammar.zig); empty: none
+     logprobs: ?u8 = null,
+     logrows: []lanes.logprob.Row = &.{},
++    scored: []const u32 = &.{}, // prompt_logprobs: the rows' scored tokens in place of their choices (the rest: choices)
+     emc: ?[]const EmcProposal = null,
+ };
+ 
+diff --git a/zig/src/families/deepseek_v41/draft/lanes.zig b/zig/src/families/deepseek_v41/draft/lanes.zig
+index 83b4aba4e7..9a84390fe7 100644
+--- a/zig/src/families/deepseek_v41/draft/lanes.zig
++++ b/zig/src/families/deepseek_v41/draft/lanes.zig
+@@ -40,6 +40,7 @@ pub const St = struct {
+     first: u32 = 0, // the prompt's choice (for `first`)
+     first_bits: std.ArrayList(u32) = .empty, // the grammar bits the pass drew `first` under (lanes_first.zig)
+     first_row: lanes.logprob.Row = undefined,
++    scored: bool = false, // prompt_logprobs: `begin` ran the whole prompt (scorePrompt); no pieces, no finish
+     held: [max_block]u32 = undefined, // the last pass's drafts (the main chain)
+     held_emc: [max_block]iface.EmcProposal = @splat(.{}),
+     held_anchor: u32 = 0, // anchor token that generated held_emc
+@@ -241,15 +242,54 @@ pub const Lanes = struct {
+         if (s.images.len > 0) try x.target.setImages(slot, s.images);
+         try x.target.setKey(slot, s.key);
+         try x.target.setMarks(slot, .{ .starts = s.message_starts, .shared = s.shared_prefixes });
++        if (s.prompt_logprobs) |k| {
++            try x.streams.put(x.gpa, s, st);
++            errdefer _ = x.streams.remove(s);
++            try x.scorePrompt(st, s, k);
++            return .{};
++        }
+         const b = try x.target.begin(slot, s.prompt());
+         try x.streams.put(x.gpa, s, st);
+         x.by_slot[slot] = st;
+         return .{ .cached = b.at, .damaged = b.damaged, .why = if (b.miss) |m| iface.Target.missWhy(m) else null };
+     }
+ 
++    /// prompt_logprobs: the whole prompt in decode windows from row 0 (no resume, no replay), each row scored for the
++    /// prompt's next token into `s.prompt_rows`; the last window stays pending with the first choice, as after `finish`.
++    fn scorePrompt(x: *Lanes, st: *St, s: *Stream, k: u8) !void {
++        const ids = s.prompt();
++        if (ids.len == 0) return error.EmptyPrompt;
++        if (s.images.len > 0) return error.Unsupported;
++        _ = try x.target.begin(st.slot, ids[0..1]); // one token: nothing resumes, the slot is active
++        s.prompt_rows.clearRetainingCapacity();
++        try s.prompt_rows.ensureTotalCapacity(x.gpa, ids.len - 1);
++        const w = 16; // GpuTarget.max_rows' floor
++        var rows: [w]lanes.logprob.Row = undefined;
++        var draws: [w]u64 = undefined;
++        var pick: [w]u32 = undefined;
++        var at: usize = 0;
++        while (at < ids.len) {
++            const n = @min(w, ids.len - at);
++            for (draws[0..n], at..) |*d, p| d.* = p + 1;
++            const scored = ids[at + 1 .. @min(at + n + 1, ids.len)];
++            var out = [_][]u32{pick[0..n]};
++            try x.target.window(&.{.{ .slot = st.slot, .start = at, .tokens = ids[at .. at + n], .parents = null, .draws = draws[0..n], .sampling = s.sampling, .logprobs = k, .logrows = rows[0..n], .scored = scored }}, &out);
++            s.prompt_rows.appendSliceAssumeCapacity(rows[0..scored.len]);
++            if (at + n == ids.len) {
++                st.first = pick[n - 1];
++                st.first_row = rows[n - 1];
++            }
++            at += n;
++        }
++        st.scored = true;
++        try x.finished(st, ids, st.first);
++        st.base = (ids.len - 1) / w * w; // the pending window's start
++    }
++
+     fn piece(ptr: *anyopaque, s: *Stream, start: u64, end: u64, save: bool) anyerror!void {
+         const x = self(ptr);
+         const st = try x.get(s);
++        if (st.scored) return;
+         try x.settle();
+         return x.target.piece(st.slot, s.prompt(), start, end, save);
+     }
+@@ -260,11 +300,15 @@ pub const Lanes = struct {
+         try x.settle();
+         var ps: [16]iface.Target.Piece = undefined;
+         if (list.len > ps.len) return error.TooManySlots;
+-        for (list, ps[0..list.len]) |p, *q| {
++        var m: usize = 0;
++        for (list) |p| {
+             const st = try x.get(p.stream);
+-            q.* = .{ .slot = st.slot, .ids = p.stream.prompt(), .start = p.start, .end = p.end, .save = p.save };
++            if (st.scored) continue;
++            ps[m] = .{ .slot = st.slot, .ids = p.stream.prompt(), .start = p.start, .end = p.end, .save = p.save };
++            m += 1;
+         }
+-        return x.target.runPieces(ps[0..list.len]);
++        if (m == 0) return;
++        return x.target.runPieces(ps[0..m]);
+     }
+ 
+     /// A round's finished prompts before their finishes: the target's shared work (their decoder replays in one run).
+@@ -273,14 +317,22 @@ pub const Lanes = struct {
+         try x.settle();
+         var fs: [16]iface.Target.Final = undefined;
+         if (streams.len > fs.len) return error.TooManySlots;
+-        for (streams, fs[0..streams.len]) |s, *q| q.* = .{ .slot = (try x.get(s)).slot, .ids = s.prompt() };
+-        return x.target.runReplays(fs[0..streams.len]);
++        var m: usize = 0;
++        for (streams) |s| {
++            const st = try x.get(s);
++            if (st.scored) continue;
++            fs[m] = .{ .slot = st.slot, .ids = s.prompt() };
++            m += 1;
++        }
++        if (m == 0) return;
++        return x.target.runReplays(fs[0..m]);
+     }
+ 
+     /// The prompt's rows are in: its last token's window (the first choice), its taps to the drafter as `prefill`'s.
+     fn finish(ptr: *anyopaque, s: *Stream) anyerror!void {
+         const x = self(ptr);
+         const st = try x.get(s);
++        if (st.scored) return;
+         try x.settle();
+         const ids = s.prompt();
+         try x.target.firstMask(st.slot, try first_mask.take(x, st, s));
+@@ -292,6 +344,7 @@ pub const Lanes = struct {
+     fn join(ptr: *anyopaque, s: *Stream) anyerror!bool {
+         const x = self(ptr);
+         const st = try x.get(s);
++        if (st.scored) return false;
+         try x.settle();
+         const ids = s.prompt();
+         try x.target.firstMask(st.slot, try first_mask.take(x, st, s));
+diff --git a/zig/src/families/deepseek_v41/logprob_gpu.zig b/zig/src/families/deepseek_v41/logprob_gpu.zig
+index 9ede4223c0..026a98b0b1 100644
+--- a/zig/src/families/deepseek_v41/logprob_gpu.zig
++++ b/zig/src/families/deepseek_v41/logprob_gpu.zig
+@@ -59,6 +59,12 @@ pub fn capture(f: *Forward, row0: u32, n: usize) !void {
+     try s.captured.gather(f.gpa, f.comm, .{ .ptr = s, .vtable = &.{ .scratch = State.scratch, .pad = State.pad, .download = State.download, .stream = State.streamOf } }, ptr, n, f.cfg.vocab);
+ }
+ 
++/// `rows` with the first `scored.len` rows' entries for `scored` (a prompt's next tokens) instead of the picks.
++pub fn rowsScored(f: *const Forward, start: usize, picks: []const u32, scored: []const u32, k: u8, out: []Row) !void {
++    if (out.len != picks.len or scored.len > picks.len) return error.LogprobRow;
++    for (picks, out, start.., 0..) |pick, *row, r, i| row.* = try f.logprobs.captured.row(r, if (i < scored.len) scored[i] else pick, k);
++}
++
+ pub fn rows(f: *const Forward, start: usize, picks: []const u32, k: u8, out: []Row) !void {
+     if (out.len != picks.len) return error.LogprobRow;
+     for (picks, out, start..) |pick, *row, r| row.* = try f.logprobs.captured.row(r, pick, k);
+diff --git a/zig/src/families/deepseek_v41/serve_engine.zig b/zig/src/families/deepseek_v41/serve_engine.zig
+index 457a46e309..d2171ef8de 100644
+--- a/zig/src/families/deepseek_v41/serve_engine.zig
++++ b/zig/src/families/deepseek_v41/serve_engine.zig
+@@ -167,6 +167,7 @@ pub const Served = struct {
+         s.host.info_.draft_sources = draftSources(m.pass != null, s.cfg.max_copy > 0);
+         // the GPU target scores its windows (logprob_gpu.zig): replies may carry the target rows
+         s.host.info_.logprobs = tgt.vtable.scored_prompt != null;
++        s.host.info_.prompt_logprobs = tgt.pieces(); // draft/lanes.zig scorePrompt: begin scores the prompt in windows
+         s.vision_sc = null;
+         if (@import("sys").environment.rawText("TF_DSV41_VISION_ADDR")) |raw_va| {
+             const vs_mod = @import("vision_sidecar.zig");
+diff --git a/zig/src/families/deepseek_v41/target.zig b/zig/src/families/deepseek_v41/target.zig
+index da1a5f9014..3512f50787 100644
+--- a/zig/src/families/deepseek_v41/target.zig
++++ b/zig/src/families/deepseek_v41/target.zig
+@@ -677,7 +677,7 @@ pub const GpuTarget = struct {
+         try t.f.window(s.tokens);
+         if (s.logprobs != null) try lp.capture(t.f, 0, s.tokens.len);
+         if (keyed) |smp| try t.sampler.?.choose(0, @intCast(s.tokens.len), smp, s.draws, choices[0][0..s.tokens.len]) else try t.f.greedy(choices[0][0..s.tokens.len]);
+-        if (s.logprobs) |k| try lp.rows(t.f, 0, choices[0][0..s.tokens.len], k, s.logrows);
++        if (s.logprobs) |k| try lp.rowsScored(t.f, 0, choices[0][0..s.tokens.len], s.scored, k, s.logrows);
+     }
+ 
+     /// The slot's pending window (a chain window never kept), if any.
+-- 
+2.56.1
+

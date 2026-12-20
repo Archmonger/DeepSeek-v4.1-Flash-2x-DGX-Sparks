@@ -2,6 +2,10 @@
 
 ## Unreleased (fork; patches renumbered 0119–0126 after the v1.5.1 merge)
 
+- **Patch `0128`**: `prompt_logprobs` on `/v1/completions`: the prompt is scored in 16-row decode windows from row 0 (`draft/lanes.zig` `scorePrompt`, `logprob_gpu.zig` `rowsScored`), returning per-token logprob, rank and top-N alternatives. Scored requests bypass the session cache; image prompts are refused. Unscored requests run no extra work. Baseline SparkDash quality suite on this build: 96.6% overall (CI 95.6–97.4; qa 99.3, reason 91.5, arith 100, track 99.5, gsm8k 99.5, mmlupro 89.8).
+
+- **Patch `0127`**: Advertise target `logprobs` on the CUDA host; eval-only prompt-row dump.
+
 - **Patch `0115`**: Keep a long prompt's prefill work when its client gives up. A started prompt cancelled before its prefill finishes is now snapshotted at the grid row it reached before its stream is discarded (rounds planner `leaving` hook, `core/lane_host_end.zig` `takeCancels`), so a retry of the same prompt resumes there instead of from row 0. Add opt-in `PREFILL_SAVE_ROWS` (`TF_DSV41_PREFILL_SAVE_ROWS`, unset/`0` = off, else a multiple of `16`, at least `64`): rolling prompt checkpoints every N rows while a prompt prefills, keeping only the deepest per prompt (`sessions/store.zig` `rollCheckpoint` retires the previous one from RAM and NVMe unless a delta stacks on it) so they do not crowd other conversations out of the LRU disk tier. Checkpoints are ordinary prompt entries: they park to and restore from the session disk, and a checkpoint that would fall inside an image is skipped. The session tier's compatibility identity is unchanged, so saved sessions stay valid across the upgrade. `TF_DSV41_PREFILL_ROWS` (the prefill piece size) is unchanged.
 
 - **Patch `0111`**: Recover `<tool_call>NAME{...}</tool_call>` and absorb adjacent `<tool_call>` wrappers around DSML in whole and streamed chat replies without changing tool validation or grammar selection.

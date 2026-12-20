@@ -133,6 +133,10 @@ PREFILL_OLDEST_PCT="${PREFILL_OLDEST_PCT:-${TF_DSV41_PREFILL_OLDEST_PCT:-}}"
 # on the session disk), so a retry resumes there. Unset or 0 = off; else a multiple of 16, at least 64. 0115 also always
 # keeps the rows a prompt reached when its client cancels mid-prefill; this setting does not turn that off.
 PREFILL_SAVE_ROWS="${PREFILL_SAVE_ROWS:-${TF_DSV41_PREFILL_SAVE_ROWS:-}}"
+# 0069: lanes kept for short requests (uncached prompt + max_tokens at most SHORT_MAX_TOKENS, default 40960); with it on,
+# a long request waiting for lanes or KV pool pages lets short ones behind it start. Unset or 0 = off (FIFO).
+SHORT_RESERVE_LANES="${SHORT_RESERVE_LANES:-${TF_DSV41_SHORT_RESERVE_LANES:-}}"
+SHORT_MAX_TOKENS="${SHORT_MAX_TOKENS:-${TF_DSV41_SHORT_MAX_TOKENS:-}}"
 # 0119: optional share of the time prefill pieces get while other streams decode (above 0, at most 1; unset = the engine's 0.5)
 PREFILL_SHARE="${PREFILL_SHARE:-${TF_DSV41_PREFILL_SHARE:-}}"
 SSE_PACE="${SSE_PACE:-1}"
@@ -506,6 +510,8 @@ dsv41_engine_env() {
   [[ -z "${SERVE_DIP_GIB:-${TF_DSV41_SERVE_DIP_GIB:-}}" ]] || _out+=("TF_DSV41_SERVE_DIP_GIB=${SERVE_DIP_GIB:-$TF_DSV41_SERVE_DIP_GIB}")
   [[ -z "$PREFILL_OLDEST_PCT" ]] || _out+=("TF_DSV41_PREFILL_OLDEST_PCT=$PREFILL_OLDEST_PCT")
   [[ -z "$PREFILL_SAVE_ROWS" ]] || _out+=("TF_DSV41_PREFILL_SAVE_ROWS=$PREFILL_SAVE_ROWS")
+  [[ -z "$SHORT_RESERVE_LANES" ]] || _out+=("TF_DSV41_SHORT_RESERVE_LANES=$SHORT_RESERVE_LANES")
+  [[ -z "$SHORT_MAX_TOKENS" ]] || _out+=("TF_DSV41_SHORT_MAX_TOKENS=$SHORT_MAX_TOKENS")
   [[ -z "$PREFILL_SHARE" ]] || _out+=("TF_DSV41_PREFILL_SHARE=$PREFILL_SHARE")
   [[ -z "$POST_BOOT_GIB" ]] || _out+=("TF_DSV41_POST_BOOT_GIB=$POST_BOOT_GIB")
   [[ -z "$SESSION_RESIDENT_GIB" ]] || _out+=("TF_DSV41_SESSION_RESIDENT_GIB=$SESSION_RESIDENT_GIB")

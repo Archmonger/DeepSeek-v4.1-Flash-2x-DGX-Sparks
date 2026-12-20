@@ -1,0 +1,63 @@
+From: Archmonger
+Subject: dsv41: advertise target logprobs on the CUDA host; eval-only prompt-row dump
+
+diff --git a/zig/src/families/deepseek_v41/serve_engine.zig b/zig/src/families/deepseek_v41/serve_engine.zig
+index 5307accb91f30c52a5bdc48b0aee84d3be22fc19..457a46e3090a087e7bbb8c0676bc2659e5499717 100644
+--- a/zig/src/families/deepseek_v41/serve_engine.zig
++++ b/zig/src/families/deepseek_v41/serve_engine.zig
+@@ -165,6 +165,8 @@ pub const Served = struct {
+         const window: u32 = @intCast(@min(context orelse m.f.opts.limit, m.f.opts.limit));
+         s.host = api.LaneHost.init(gpa, io, &s.core, hostInfo(.{ .benchmark_ranks = m.session.nccl.size, .benchmark_group = m.benchmark_group, .draft_kv = if (m.pass != null) .{ .bytes = @as(u64, @intCast(@import("dspark_emit.zig").ringRows(m.f.cfg))) * m.f.cfg.mtp_layers * (576 + 8), .dtype = .fp8_bf16 } else null, .lanes = m.slots, .context_window = window, .prefill_step = m.gt.prefill_rows, .structures = m.grammar != null, .sessions = m.sessions != null }));
+         s.host.info_.draft_sources = draftSources(m.pass != null, s.cfg.max_copy > 0);
++        // the GPU target scores its windows (logprob_gpu.zig): replies may carry the target rows
++        s.host.info_.logprobs = tgt.vtable.scored_prompt != null;
+         s.vision_sc = null;
+         if (@import("sys").environment.rawText("TF_DSV41_VISION_ADDR")) |raw_va| {
+             const vs_mod = @import("vision_sidecar.zig");
+diff --git a/zig/src/families/deepseek_v41/target.zig b/zig/src/families/deepseek_v41/target.zig
+index ac9df0268559c928ab4ce764d1246f841a7ce3c9..da1a5f90146012ff6cd44382c4faa3d0d656f0c1 100644
+--- a/zig/src/families/deepseek_v41/target.zig
++++ b/zig/src/families/deepseek_v41/target.zig
+@@ -1,6 +1,7 @@
+ //! The GPU target: draft/iface.zig's `Target` over forward.zig, so the lanes backend drives the real model.
+ 
+ const std = @import("std");
++var eval_seq: usize = 0;
+ const quiet = @import("builtin").is_test; // a test's stderr is the build runner's channel
+ const iface = @import("draft/iface.zig");
+ const lanes = @import("lanes");
+@@ -348,6 +349,7 @@ pub const GpuTarget = struct {
+             try t.f.prefill(rest);
+             const seg: usize = @import("forward_prefill.zig").segmentRows(t.f);
+             const last = if (rest.len % seg == 0) seg else rest.len % seg;
++            if (@import("sys").environment.rawText("TF_DSV41_EVAL_LOGITS_DIR")) |dir| try t.evalRows(dir, eff_ids.len - last, last);
+             if (t.prompt_row != null) try lp.capture(t.f, @intCast(last - 1), 1);
+             try t.stageLast(@intCast(last - 1), bits);
+             if (keyed) |s| return t.promptPicked(try t.pickOne(@intCast(last - 1), s, draw));
+@@ -377,6 +379,26 @@ pub const GpuTarget = struct {
+         return t.promptPicked(choice[0]);
+     }
+ 
++    /// Eval only (TF_DSV41_EVAL_LOGITS_DIR on rank 0): the prompt's last full-depth segment's raw head rows, gathered
++    /// over the vocabulary, go to DIR/req-NNNNN.f32 (header: u64 first position, u64 first position, u64 rows, u64 vocab;
++    /// then fp32 [rows, vocab]; row r is the distribution after position first + r). Followers join the gather.
++    fn evalRows(t: *GpuTarget, dir: []const u8, first: usize, n: usize) !void {
++        try lp.capture(t.f, 0, n);
++        if (t.f.comm.rank() != 0) return;
++        const vals = t.f.logprobs.captured.values.items;
++        const vocab: usize = t.f.cfg.vocab;
++        if (vals.len < n * vocab) return error.LogprobRow;
++        var buf: [512]u8 = undefined;
++        const path = try std.fmt.bufPrint(buf[0 .. buf.len - 1], "{s}/req-{d:0>5}.f32", .{ dir, eval_seq });
++        buf[path.len] = 0;
++        eval_seq += 1;
++        const f = std.c.fopen(@ptrCast(&buf), "wb") orelse return error.EvalOpen;
++        defer _ = std.c.fclose(f);
++        const hdr = [4]u64{ first, first, n, vocab };
++        _ = std.c.fwrite(@ptrCast(&hdr), 8, 4, f);
++        _ = std.c.fwrite(@ptrCast(vals.ptr), 4, n * vocab, f);
++    }
++
+     fn promptPicked(t: *GpuTarget, token: u32) !u32 {
+         if (t.prompt_row) |row| try lp.rows(t.f, 0, &.{token}, t.prompt_k, @as([*]LogRow, @ptrCast(row))[0..1]);
+         return token;

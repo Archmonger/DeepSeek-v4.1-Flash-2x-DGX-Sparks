@@ -11,10 +11,10 @@
   <a href="https://x.com/MiaAI_lab" target="_blank" rel="noopener noreferrer" style="display:inline-block;margin:0 8px;vertical-align:middle;"><img src="https://img.shields.io/badge/Follow%20me%20on%20X-000000?style=for-the-badge&logo=x&logoColor=white" alt="Follow Mia on X" height="28" style="height:28px;width:auto;vertical-align:middle;border:0;" /></a>
 </p>
 
-Serve **DeepSeek-V4.1-Flash** (`EXL3 1.7.1`, `mul1` codebook, `2.92 bpw`) on two NVIDIA DGX Sparks (GB10 `sm_121`, 128 GB unified memory each, linked via dual-rail 200 GbE ConnectX-7 RoCEv2) through an OpenAI-compatible API, using upstream [TensorFold](https://github.com/ashhart/TensorFold) (`dsv41-serve`) with GB10/TP2 optimization patches (`zig/patches-upstream/0001`–`0111`).
+Serve **DeepSeek-V4.1-Flash** (`EXL3 1.7.1`, `mul1` codebook, `2.92 bpw`) on two NVIDIA DGX Sparks (GB10 `sm_121`, 128 GB unified memory each, linked via dual-rail 200 GbE ConnectX-7 RoCEv2) through an OpenAI-compatible API, using upstream [TensorFold](https://github.com/ashhart/TensorFold) (`dsv41-serve`) with GB10/TP2 optimization patches (`zig/patches-upstream/0001`–`0121`).
 
 - **API:** OpenAI-compatible & Anthropic Messages at `http://<head>:8888/v1` (thinking on/off, tool calling, OpenAI `prediction` copy-drafting, 1214 `tokenize_prompt` control-token boundaries, **vision up to 50 images + video (`video_url`)**, DSpark speculative decoding).
-- **Engine:** Upstream [ashhart/TensorFold](https://github.com/ashhart/TensorFold) (`83b5b7f1`, Zig 0.17.0, `sm_121`) + 110 CUDA/Zig patches (`zig/patches-upstream/0001`–`0111`), TP=2 (one rank per Spark) + GPU vision/video sidecar (`dsv41-vision` on rank 0).
+- **Engine:** Upstream [ashhart/TensorFold](https://github.com/ashhart/TensorFold) (`83b5b7f1`, Zig 0.17.0, `sm_121`) + 121 CUDA/Zig patches (`zig/patches-upstream/0001`–`0121`; `0111`–`0121` are the open upstream PRs #257, #259, #262, #263, #267, #271, #273, #274, #277 and #278, merged and conflict-resolved against each other), TP=2 (one rank per Spark) + GPU vision/video sidecar (`dsv41-vision` on rank 0).
 - **Total KV Cache:** **1,572,864 tokens (1.5M) shared FP8 MLA KV pool** (`fp8_bf16`, `1,790 B/token`, `2.62 GiB/rank`, replicated `KV_SPLIT=0`) with **1,048,576 tokens (1M) native max context per stream** across up to **4 concurrent streams** (`PARALLEL=4`), leaving `~5.2–6.3 GiB` free RAM per Spark after load (including GPU vision sidecar).
 - **Versions:** `main` / tag `v1214` serves **DeepSeek-V4.1-Flash-1214** (`mul1` EXL3); for the older **1017** checkpoint (`mcg` EXL3), use `git checkout v1017` (or branch `1017`).
 - **One command:** `./start.sh` prepares and starts both ranks; `./stop.sh` stops both cleanly.
@@ -23,38 +23,34 @@ Serve **DeepSeek-V4.1-Flash** (`EXL3 1.7.1`, `mul1` codebook, `2.92 bpw`) on two
 
 ## Performance
 
-Measured on 2× NVIDIA DGX Spark (`spark5` + `spark6`, dual-rail 200 GbE RoCEv2, `EXPERT_TOPP=0.85`, DSpark drafts on, strictly 100% unbiased sampling):
+Measured on 2× NVIDIA DGX Spark (dual-rail 200 GbE RoCEv2, `EXPERT_TOPP=0.85`, DSpark drafts on, `SPARK_ATTIC=1`, `VISION=1`) with `tools/bench.py` (`T=0`, thinking off), all opt-in settings at their defaults. Each value is the median of 3 runs.
 
-### Decode — SparkDash Prose (`temp 1.0`, thinking on, `top_k 20`)
-
-| Concurrency | Aggregate (tok/s) | Per-Stream (tok/s) | TTFT |
-| --- | ---: | ---: | ---: |
-| **×1** | **63.7** | **63.7** | `265 ms` |
-| **×2** | **95.6** | **49.6** | `662 ms` |
-| **×3** | **112.8** | **39.4** | `579 ms` |
-| **×4** | **130.5** | **34.7** | `558 ms` |
-
-### Prefill — SparkDash (2K → 256K)
+### Prefill (cold, uncached)
 
 | Context | Prompt Tokens | Prefill (tok/s) | TTFT |
 | --- | ---: | ---: | ---: |
-| **2K** | `2,068` | **3,010.2** | `911 ms` |
-| **4K** | `4,114` | **2,734.2** | `1.73 s` |
-| **8K** | `8,208` | **2,920.1** | `3.03 s` |
-| **16K** | `16,402` | **3,021.9** | `5.65 s` |
-| **32K** | `32,788` | **3,016.1** | `11.09 s` |
-| **64K** | `65,554` | **2,915.1** | `22.71 s` |
-| **128K** | `131,090` | **2,712.9** | `48.55 s` |
-| **256K** | `262,160` | **2,375.6** | `110.58 s` |
+| **2K** | `1,936` | **2,234.9** | `0.86 s` |
+| **256K** | `245,240` | **2,446.8** | `100.2 s` |
+| **512K** | `490,524` | **1,976.4** | `248.2 s` |
+| **1M** | `957,945` | **1,490.0** | `642.9 s` |
 
-### Decode — Non-Greedy Prose (`T=1.0`, thinking on) & Additional Workloads
+### Decode
+
+| Concurrency | Aggregate (tok/s) | Per-Stream (tok/s) |
+| --- | ---: | ---: |
+| **×1** | **57.2** | **57.2** |
+| **×2** | **86.1** | **44.5** |
+| **×4** | **130.3** | **33.4** |
+
+Single-stream decode (`decode` suite, 256 tokens): **57.1 tok/s**, TTFT `0.20 s`, DSpark accepted/drafted `0.54`.
+
+### Additional Workloads (upstream-reported, `spark5` + `spark6`, before the `0111`–`0121` merges)
 
 | Benchmark | Result | Notes |
 | --- | ---: | --- |
 | **Prose `T=1.0` (`top_k=20`, C=1..4)** | **63.7 / 95.6 / 112.8 / 130.5 tok/s** | `63.7 / 49.6 / 39.4 / 34.7 tok/s` per stream (thinking on) |
 | **Code `T=1.0 / T=0.7` (`top_p=0.95`, C=1)** | **86–93 tok/s** | up to **99.0 tok/s** peak |
 | **OpenAI `prediction` Copy-Drafting (`T=0`, C=1)** | **196.4 tok/s** | **2.07×** speedup vs `95.0 tok/s` off (0 diffs; `COPY_DRAFTER=1`, `COPY_FIRST=1`, `PREDICTION=1`) |
-| **`tools/bench.py` Decode C=1 / Multi C=4 (`T=0`)** | **55.9 / 119.3 tok/s** | **124.7 tok/s** peak C=4 |
 | **Structured `T=0` (C=1)** | **131.6 tok/s** | exact greedy SHA parity |
 | **Needle-in-a-Haystack (8K / 32K / 128K)** | **3/3 PASS** | `2,621–2,745 tok/s` prefill |
 

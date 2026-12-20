@@ -158,6 +158,8 @@ To opt out of any individual fix for A/B debugging, set its variable to `0` in `
 
 Settings load in order: environment → `scripts/local.sh` → `.env` → defaults in [`scripts/config.sh`](scripts/config.sh).
 
+### General
+
 | Setting | Default | Description |
 | --- | --- | --- |
 | `WORKER` | *(set in `local.sh`)* | Worker SSH target |
@@ -167,19 +169,55 @@ Settings load in order: environment → `scripts/local.sh` → `.env` → defaul
 | `WORKER_MODEL_DIR` | same as `MODEL_DIR` | Checkpoint directory on the worker Spark |
 | `PREPARED_ONLY` | `0` | Opt-in prepared-only boot (`TF_DSV41_PREPARED_ONLY=1`): boot from verified `/prepared` images and `manifest.json` without raw checkpoint shards |
 | `PREPARED_KEY` | unset | 64-hex-character key choosing one prepared image set when `/prepared` holds several (used with `PREPARED_ONLY=1`) |
+| `HOST` | `0.0.0.0` | API bind address |
+| `PORT` | `8888` | API port |
+| `SERVED_NAME` | `DeepSeek-V4.1-Flash-1214` | Served model name |
+| `API_KEY` | `0` | `1` requires a bearer key read from `API_KEY_FILE` (`--api-key-file`) |
+| `API_KEY_FILE` | `~/.local/state/dsv41-tensorfold/api-key` | Key file used when `API_KEY=1` (kept at mode `600`) |
+| `CACHE_ROOT` | `~/.cache/dsv41-tensorfold` | Root for assets, runtime caches, sessions and logs |
+| `LOG_KEEP` | `10` | Saved engine logs kept per Spark |
+| `STALL_EXIT_S` | `300` | Seconds without progress before the engine exits so it can be restarted (`TF_DSV41_STALL_EXIT_S`) |
+
+### Context and scheduling
+
+| Setting | Default | Description |
+| --- | --- | --- |
 | `CONTEXT` | `1048576` | Max context window per stream (**native 1M**; independent of `POOL_TOKENS` — lowering `CONTEXT` alone does not free KV pool RAM) |
 | `POOL_TOKENS` | `1572864` | **Total shared FP8 MLA KV pool (1.5M tokens**, `1.55 GiB/rank` with `KV_SPLIT=1`, `2.62 GiB/rank` with `KV_SPLIT=0`); lower this explicitly (e.g. `1048576` or `786432`) to reclaim KV memory |
 | `PARALLEL` | `4` | Concurrent streams sharing the 1.5M KV pool |
+| `MAX_TOKENS` | `262144` | Largest `max_tokens` a request may ask for (`--max-tokens`) |
+| `KV_SPLIT` | `1` | `1` splits the compressed MLA KV across ranks (`1,060` vs `1,790 B/token`, about `1.1 GiB/rank` less for the 1.5M pool); `0` replicates it, skipping 8 KV exchanges per round for a few percent more decode speed |
 | `SHORT_RESERVE_LANES` | unset (`0`) | Lanes kept for short requests (`0131`): a long request waiting for lanes or KV pool pages lets short ones behind it start (`0` = FIFO) |
 | `SHORT_MAX_TOKENS` | unset (`40960`) | Largest uncached prompt + `max_tokens` that counts as short for `SHORT_RESERVE_LANES` |
 | `PREFILL_OLDEST_PCT` | unset (`0`) | Optional minimum share (`0`–`100`) of an eligible prefill round kept for the oldest admitted prompt (try `25` if long prompts starve behind repeated short ones; larger values can delay short prompts; see [#238](https://github.com/MiaAI-Lab/DeepSeek-V4.1-Flash-1214-2x-DGX-Sparks/issues/238)) |
 | `PREFILL_SHARE` | unset (`0.5`) | Share of the time a prompt being read gets while other streams decode (above `0`, at most `1`; higher = prompts are read faster, the other streams write slower; `1` = one decode step per piece, as before `0129`) |
+
+### Reasoning and output
+
+| Setting | Default | Description |
+| --- | --- | --- |
+| `THINKING` | `1` | Thinking on by default (a request can turn it off) |
+| `REASONING_EFFORT` | `high` | Default effort when a request omits `reasoning_effort`: `low`, `medium`, `high`, `xhigh` or `max`. Each sets the share of the thinking budget: `low`=0.50, `medium`=0.75, `high`=0.75, `xhigh`=0.75, `max`=1.00 (requests may also send `minimal`=0.50, `none` = thinking off, or a number `1`–`100`) |
+| `THINKING_BUDGET_LOW` | `0` | Opt-in reasoning token cap for `low` effort (`--thinking-budget-low`) when a request omits `thinking_budget` (`0` disables) |
+| `THINKING_BUDGET_MEDIUM` | `0` | Opt-in reasoning token cap for `medium` effort (`--thinking-budget-medium`) when a request omits `thinking_budget` (`0` disables) |
+| `LOOP_GUARD` | `1` | Adds the engine's `--loop-guard`: closes an open think block that repeats itself verbatim (`0` leaves replies unchanged) |
+| `GRAMMAR` | `1` | Grammar-constrained output for `response_format` / tool schemas (`TF_DSV41_GRAMMAR`) |
+
+### Prompt cache (sessions)
+
+| Setting | Default | Description |
+| --- | --- | --- |
 | `SESSIONS` | `1` | Prefix KV caching across requests |
 | `SESSION_SLOTS` | `1` | Keep cached prefixes for all `PARALLEL` live slots (`TF_DSV41_SESSION_SLOTS=1`) |
 | `SESSION_RAM_MIB` | `256` | Host RAM (MiB) for spilled session state (`TF_DSV41_SESSION_RAM_MIB`) |
 | `SESSION_DISK_GIB` | `64` | NVMe space (GiB) under `/sessions` for spilled session state (`TF_DSV41_SESSION_DISK_GIB`) |
 | `SESSION_MARKS` | `0` | `1` saves extra prompt snapshots at the system block and a rewind point (`0090`) |
 | `SESSION_RESIDENT_GIB` | unset | Optional limit in GiB on idle session state kept in the KV pool (unset = unlimited, `0` = none idle; overrides `--prompt-cache-gib`; lower values leave more pool headroom and may increase restores) |
+
+### Vision
+
+| Setting | Default | Description |
+| --- | --- | --- |
 | `VISION` | `1` | GPU vision/video sidecar (`dsv41-vision`) |
 | `VISION_ON_WORKER` | `0` | `0` runs the sidecar on the head; `1` always on the worker; `auto` offloads to the worker over CX7 whenever the worker has at least `VISION_AUTO_MARGIN_GIB` more available RAM than the head |
 | `VISION_AUTO_MARGIN_GIB` | `1.0` | RAM margin (GiB) the worker must have over the head for `VISION_ON_WORKER=auto` to offload |
@@ -189,7 +227,11 @@ Settings load in order: environment → `scripts/local.sh` → `.env` → defaul
 | `VISION_MALLOC_TUNING` | `1` | `1` (default) passes glibc `MALLOC_ARENA_MAX=2`, `MALLOC_MMAP_THRESHOLD_=131072`, `MALLOC_TRIM_THRESHOLD_=131072` to the vision sidecar only to reduce retained host memory (`0` disables) |
 | `VISION_EMBED_CACHE_MIB` | `0` | Opt-in bounded CPU LRU embedding cache in `vision_encoder.py` (`0`–`4096` MiB of BF16 payloads; `0` disables; cleared on idle unload; retained across requests in sidecar process memory) |
 | `VISION_IDLE_UNLOAD_S` | `0` (`60` on worker) | Idle timeout in seconds (`0`–`999999`) before `vision_encoder.py` unloads vision weights (`60` by default when `VISION_ON_WORKER=1`, `0` on head; nonzero also skips startup `VISION_PRELOAD` so weights stay off the host during boot; forwarded as `--idle-unload-s`) |
-| `KV_SPLIT` | `1` | `1` splits the compressed MLA KV across ranks (`1,060` vs `1,790 B/token`, about `1.1 GiB/rank` less for the 1.5M pool); `0` replicates it, skipping 8 KV exchanges per round for a few percent more decode speed |
+
+### Speculative decoding
+
+| Setting | Default | Description |
+| --- | --- | --- |
 | `DRAFTS` | `1` | DSpark speculative decoding (`DS_COMPACT=1`, `MARKOV_FP8=1`) |
 | `DSPARK_WIDTH` | `5` | DSpark draft width |
 | `DSPARK_NARROW` | `3` | DSpark narrow draft width |
@@ -200,31 +242,37 @@ Settings load in order: environment → `scripts/local.sh` → `.env` → defaul
 | `LOOKUP` | `1` | Prompt/output lookup drafting (`TF_DSV41_LOOKUP`) |
 | `LOOKUP_MIN` | `4` | Shortest match (tokens) that lookup drafting uses (`TF_DSV41_LOOKUP_MIN`) |
 | `LOOKUP_MAX_ROWS` | unset (`16`) | Optional per-stream lookup/copy window including current token (`2`–`16`, maps to `TF_DSV41_MAX_ROWS`; smaller windows can trade copy throughput for batch stability) |
+
+### Performance
+
+| Setting | Default | Description |
+| --- | --- | --- |
 | `EXPERT_TOPP` | `0.85` | MoE top-p expert pruning |
 | `PF_DENSE_FP8` | `1` | Native `sm_121` FP8 Tensor Core (`QMMA.16832`) EXL3 `mul1` dense prefill |
-| `ENGRAM_WKV_FP8` | `0` | Opt-in `0114` FP8 E4M3 `engram.wkv` (`1` for `2×` Engram decode, `-157 MB/rank`; default `0` keeps BF16) |
-| `CUDA_FUSE_DEC` | `1` | Bit-exact native CUDA `dsv41_engram_fuse_dec` (`7.6×`; `0` uses Triton `_fuse_dec`) |
 | `PF_MOE_FP8` | `0` | Opt-in native `sm_89+`/`sm_121` FP8 Tensor Core (`QMMA.16832`) routed MoE EXL3 prefill (`TF_DSV41_PF_MOE_FP8`, all 7 widths `K2 ∈ {3,4,5,6,7,8,10}`; requires `GM_V2 != 0`) |
 | `PF_MOE_BF16_Y` | `0` | Opt-in `0112`: BF16 routed `down2` prefill output + `combine_add_bf16` |
 | `PF_ROUTER_TC` | `0` | Opt-in `0112`: cuBLASLt BF16→FP32 Tensor Core prefill MoE router |
 | `PF_WS_KEEP` | `0` | Opt-in `0112`: keep the 4K prefill workspace allocated (`PF_WS_FLOOR_GIB` guard) |
 | `PREFILL_ROWS` | unset | Optional prompt segment size for asset generation and both ranks. Use multiples of 16 from 32 to 2048, or 4096 with `PF_4K=1`. Changing this can change which Triton kernels are needed. Leave preparation on automatic and use `./start.sh restart` to rebuild missing kernels. |
-| `THINKING` | `1` | Thinking on by default (a request can turn it off) |
-| `REASONING_EFFORT` | `high` | Default effort when a request omits `reasoning_effort`: `low`, `medium`, `high`, `xhigh` or `max`. Each sets the share of the thinking budget: `low`=0.50, `medium`=0.75, `high`=0.75, `xhigh`=0.75, `max`=1.00 (requests may also send `minimal`=0.50, `none` = thinking off, or a number `1`–`100`) |
-| `THINKING_BUDGET_LOW` | `0` | Opt-in reasoning token cap for `low` effort (`--thinking-budget-low`) when a request omits `thinking_budget` (`0` disables) |
-| `THINKING_BUDGET_MEDIUM` | `0` | Opt-in reasoning token cap for `medium` effort (`--thinking-budget-medium`) when a request omits `thinking_budget` (`0` disables) |
-| `LOOP_GUARD` | `1` | Adds the engine's `--loop-guard`: closes an open think block that repeats itself verbatim (`0` leaves replies unchanged) |
-| `FLOOR_GIB` | `3.5` | Memory admission floor (GiB available) |
-| `FLOOR_HARD_GIB` | `2.0` | Hard memory admission floor (GiB available) |
-| `SERVE_DIP_GIB` | `2.0` | Serve-dip reserve (`4.0 GiB` plus `POST_BOOT_GIB` required after startup) |
-| `MEMGUARD_GIB` | `2.0` | `memguard` watchdog threshold (GiB available) |
-| `MIN_AVAIL_GIB` | `110` | Available memory (GiB) each Spark needs before startup (`0` skips the check) |
-| `GRAPH_FLOOR_GIB` | `3.5` | Minimum available memory for new CUDA graph captures (`max(3.5, FLOOR_HARD_GIB+0.0625, PF_WS_FLOOR_GIB+0.125)`) |
-| `PF_WS_FLOOR_GIB` | `3.0` | Projected remaining memory required for optional 4K/TBO workspace allocations (`max(3.0, FLOOR_HARD_GIB)`); other serving allocations can still reduce available memory below these thresholds |
+| `ENGRAM_WKV_FP8` | `0` | Opt-in `0114` FP8 E4M3 `engram.wkv` (`1` for `2×` Engram decode, `-157 MB/rank`; default `0` keeps BF16) |
+| `CUDA_FUSE_DEC` | `1` | Bit-exact native CUDA `dsv41_engram_fuse_dec` (`7.6×`; `0` uses Triton `_fuse_dec`) |
 | `GRAPHS` | `1` | CUDA graphs for decode rounds (`TF_DSV41_GRAPHS`) |
 | `GRAPHS_MAX` | `24` | CUDA row/decode graph keys per cache (`24` keys = up to `48` split graphs; `0` disables) |
 | `PROGRAMS_MAX` | `64` | Host program arenas per cache (`0` unlimited) |
 | `DRAFT_GRAPHS_MAX` | unset (`64`) | DSpark draft graphs per cache (`0` disables) |
+| `COMM_BACKEND` | `roce` | Rank-to-rank transport (`TF_COMM_BACKEND`) |
+
+### Memory
+
+| Setting | Default | Description |
+| --- | --- | --- |
+| `MIN_AVAIL_GIB` | `110` | Available memory (GiB) each Spark needs before startup (`0` skips the check) |
+| `FLOOR_GIB` | `3.5` | Memory admission floor (GiB available) |
+| `FLOOR_HARD_GIB` | `2.0` | Hard memory admission floor (GiB available) |
+| `SERVE_DIP_GIB` | `2.0` | Serve-dip reserve (`4.0 GiB` plus `POST_BOOT_GIB` required after startup) |
+| `MEMGUARD_GIB` | `2.0` | `memguard` watchdog threshold (GiB available) |
+| `GRAPH_FLOOR_GIB` | `3.5` | Minimum available memory for new CUDA graph captures (`max(3.5, FLOOR_HARD_GIB+0.0625, PF_WS_FLOOR_GIB+0.125)`) |
+| `PF_WS_FLOOR_GIB` | `3.0` | Projected remaining memory required for optional 4K/TBO workspace allocations (`max(3.0, FLOOR_HARD_GIB)`); other serving allocations can still reduce available memory below these thresholds |
 | `POST_BOOT_GIB` | unset (`0`) | Optional reserve (`TF_DSV41_POST_BOOT_GIB`) for post-boot memory growth (CUDA graphs, host programs, Engram cache, held sessions); checked in the post-boot admission check (`idle - POST_BOOT_GIB - SERVE_DIP_GIB >= FLOOR_HARD_GIB`) |
 | `ENGINE_NCCL_TRIM` | `1` | `1` (default) caps NCCL from 128 to 8 NET/IB connections (`NCCL_MAX_NCHANNELS=4`, `NCCL_BUFFSIZE=2097152`, and `NCCL_PROTO=Simple` under `COMM_BACKEND=roce`), reclaiming `~1.13 GiB` shmem/Spark (`0` disables; explicit `NCCL_*` env vars override) |
 | `ENGINE_MALLOC_TUNING` | `1` | `1` (default) passes glibc `MALLOC_ARENA_MAX=2`, `MALLOC_MMAP_THRESHOLD_=131072`, `MALLOC_TRIM_THRESHOLD_=131072` to both engine containers so `~1.4 GiB` of boot weight/RoPE scratch returns to Linux (`0` disables) |
@@ -233,17 +281,6 @@ Settings load in order: environment → `scripts/local.sh` → `.env` → defaul
 | `STREAM_LAZY` | `1` | `TF_DSV41_STREAM_LAZY=1` (default) allocates the `256 MiB` 1M-context stream top-k scratch only while streaming prefills run and releases it afterward (`0` disables) |
 | `SPARK_ATTIC` | `auto` | Optional [spark-attic](https://github.com/bertholomus/spark-attic) GB10 display carveout (`auto` borrows unused display memory per rank whenever `atticd` is ready; `1` requires it on both ranks; `0` disables it) |
 | `SPARK_ATTIC_MIB` | `auto` | Display memory (MiB) to borrow per rank |
-| `HOST` | `0.0.0.0` | API bind address |
-| `PORT` | `8888` | API port |
-| `SERVED_NAME` | `DeepSeek-V4.1-Flash-1214` | Served model name |
-| `MAX_TOKENS` | `262144` | Largest `max_tokens` a request may ask for (`--max-tokens`) |
-| `API_KEY` | `0` | `1` requires a bearer key read from `API_KEY_FILE` (`--api-key-file`) |
-| `API_KEY_FILE` | `~/.local/state/dsv41-tensorfold/api-key` | Key file used when `API_KEY=1` (kept at mode `600`) |
-| `GRAMMAR` | `1` | Grammar-constrained output for `response_format` / tool schemas (`TF_DSV41_GRAMMAR`) |
-| `COMM_BACKEND` | `roce` | Rank-to-rank transport (`TF_COMM_BACKEND`) |
-| `STALL_EXIT_S` | `300` | Seconds without progress before the engine exits so it can be restarted (`TF_DSV41_STALL_EXIT_S`) |
-| `CACHE_ROOT` | `~/.cache/dsv41-tensorfold` | Root for assets, runtime caches, sessions and logs |
-| `LOG_KEEP` | `10` | Saved engine logs kept per Spark |
 
 ### Prepared-Only Boot (`PREPARED_ONLY=1`)
 

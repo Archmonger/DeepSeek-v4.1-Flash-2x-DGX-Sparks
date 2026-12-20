@@ -133,7 +133,7 @@ PREFILL_OLDEST_PCT="${PREFILL_OLDEST_PCT:-${TF_DSV41_PREFILL_OLDEST_PCT:-}}"
 # on the session disk), so a retry resumes there. Unset or 0 = off; else a multiple of 16, at least 64. 0115 also always
 # keeps the rows a prompt reached when its client cancels mid-prefill; this setting does not turn that off.
 PREFILL_SAVE_ROWS="${PREFILL_SAVE_ROWS:-${TF_DSV41_PREFILL_SAVE_ROWS:-}}"
-# 0069: lanes kept for short requests (uncached prompt + max_tokens at most SHORT_MAX_TOKENS, default 40960); with it on,
+# 0131: lanes kept for short requests (uncached prompt + max_tokens at most SHORT_MAX_TOKENS, default 40960); with it on,
 # a long request waiting for lanes or KV pool pages lets short ones behind it start. Unset or 0 = off (FIFO).
 SHORT_RESERVE_LANES="${SHORT_RESERVE_LANES:-${TF_DSV41_SHORT_RESERVE_LANES:-}}"
 SHORT_MAX_TOKENS="${SHORT_MAX_TOKENS:-${TF_DSV41_SHORT_MAX_TOKENS:-}}"

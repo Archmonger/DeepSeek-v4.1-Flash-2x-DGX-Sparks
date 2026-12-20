@@ -2,6 +2,8 @@
 
 ## Unreleased (fork; patches renumbered 0119–0126 after the v1.5.1 merge)
 
+- **Patch `0131`**: Opt-in short-request lane reserve in the DeepSeek rounds planner (`TF_DSV41_PREFILL_PIECES=1`). `SHORT_RESERVE_LANES` (`TF_DSV41_SHORT_RESERVE_LANES`, unset/`0` = off) keeps that many lanes (clamped below the lane count) for requests whose uncached prompt plus `max_tokens` is at most `SHORT_MAX_TOKENS` (`TF_DSV41_SHORT_MAX_TOKENS`, default `40960`). With it on, a non-short request held for lanes or KV pool pages is skipped rather than holding the queue, so short requests behind it start; non-short requests keep their order. Port of the 1017 fork's `0097`.
+
 - **Patch `0128`**: `prompt_logprobs` on `/v1/completions`: the prompt is scored in 16-row decode windows from row 0 (`draft/lanes.zig` `scorePrompt`, `logprob_gpu.zig` `rowsScored`), returning per-token logprob, rank and top-N alternatives. Scored requests bypass the session cache; image prompts are refused. Unscored requests run no extra work. Baseline SparkDash quality suite on this build: 96.6% overall (CI 95.6–97.4; qa 99.3, reason 91.5, arith 100, track 99.5, gsm8k 99.5, mmlupro 89.8).
 
 - **Patch `0127`**: Advertise target `logprobs` on the CUDA host; eval-only prompt-row dump.

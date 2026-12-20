@@ -21,9 +21,8 @@ steps. Tests-only baseline: 290/299 passed, 9 failed. With the fix:
  zig/src/server/tool_parse_test.zig              |   1 +
  zig/src/server/tool_stream.zig                  |  44 ++++--
  10 files changed, 424 insertions(+), 39 deletions(-)
-
 diff --git a/zig/src/server/reply_text.zig b/zig/src/server/reply_text.zig
-index b1d4e57f9..cfcf4333c 100644
+index b1d4e57f916e241ce31396d01f0e273cc507c81a..cfcf4333c7783ee461971b5e9c05bb9feed42ce0 100644
 --- a/zig/src/server/reply_text.zig
 +++ b/zig/src/server/reply_text.zig
 @@ -280,20 +280,17 @@ pub fn hideInto(a: Allocator, out: *std.ArrayList(u8), text: []const u8, finishe
@@ -53,7 +52,7 @@ index b1d4e57f9..cfcf4333c 100644
          code.jumpTo(pos);
      }
 diff --git a/zig/src/server/root.zig b/zig/src/server/root.zig
-index 0e5ac4709..74a5cb6bf 100644
+index 0e5ac470922dfd7d2e87114fb8565dddfdbbd9fa..74a5cb6bf06b822f22a2f0b72adfc93cf467bd79 100644
 --- a/zig/src/server/root.zig
 +++ b/zig/src/server/root.zig
 @@ -261,6 +261,7 @@ test {
@@ -66,7 +65,7 @@ index 0e5ac4709..74a5cb6bf 100644
      _ = @import("private_files_test.zig");
 diff --git a/zig/src/server/tool_call_wrapper_http_test.zig b/zig/src/server/tool_call_wrapper_http_test.zig
 new file mode 100644
-index 000000000..5741064fd
+index 0000000000000000000000000000000000000000..5741064fd319461334e79c5c3ac148b32f5fc1b2
 --- /dev/null
 +++ b/zig/src/server/tool_call_wrapper_http_test.zig
 @@ -0,0 +1,176 @@
@@ -248,7 +247,7 @@ index 000000000..5741064fd
 +}
 diff --git a/zig/src/server/tool_call_wrapper_parse_test.zig b/zig/src/server/tool_call_wrapper_parse_test.zig
 new file mode 100644
-index 000000000..5296de17b
+index 0000000000000000000000000000000000000000..5296de17b0f8515956b88d25112aef7328e7d9d4
 --- /dev/null
 +++ b/zig/src/server/tool_call_wrapper_parse_test.zig
 @@ -0,0 +1,66 @@
@@ -319,7 +318,7 @@ index 000000000..5296de17b
 +    }
 +}
 diff --git a/zig/src/server/tool_dsml.zig b/zig/src/server/tool_dsml.zig
-index 087174f65..72c87f8ef 100644
+index 087174f653b7a567040d5569bc36b28fbc6d5ad4..72c87f8ef6985c615ae066be685c7a4e6f17c398 100644
 --- a/zig/src/server/tool_dsml.zig
 +++ b/zig/src/server/tool_dsml.zig
 @@ -331,6 +331,19 @@ pub fn openedBy(text: []const u8) ?*const Spelling {
@@ -343,7 +342,7 @@ index 087174f65..72c87f8ef 100644
  
  /// ``payload`` as one whole block, its spelling's opener and closer around it; null for any other payload.
 diff --git a/zig/src/server/tool_dsml_stream_test.zig b/zig/src/server/tool_dsml_stream_test.zig
-index 4fdca2564..8c6310c96 100644
+index 4fdca2564e8f8f2f7d43d0eca47258bd0656b7fc..8c6310c963ed3f205c5771e1d90dc9cffd2cbb67 100644
 --- a/zig/src/server/tool_dsml_stream_test.zig
 +++ b/zig/src/server/tool_dsml_stream_test.zig
 @@ -80,6 +80,23 @@ fn whole(a: Allocator, tools: []const Value, text: []const u8) !struct { args: [
@@ -371,7 +370,7 @@ index 4fdca2564..8c6310c96 100644
      var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
      defer arena.deinit();
 diff --git a/zig/src/server/tool_json_close.zig b/zig/src/server/tool_json_close.zig
-index b794a90d5..6ecdac5ff 100644
+index b794a90d505cee9e8f63424dffb17773e7f51288..6ecdac5ffb2bbd1ac2f37b5876a4cc44d3f62863 100644
 --- a/zig/src/server/tool_json_close.zig
 +++ b/zig/src/server/tool_json_close.zig
 @@ -1,27 +1,82 @@
@@ -479,7 +478,7 @@ index b794a90d5..6ecdac5ff 100644
      var closer: Closer = .{ .at = at };
      return closer.next(text);
 diff --git a/zig/src/server/tool_parse.zig b/zig/src/server/tool_parse.zig
-index 5468c3403..0318cce32 100644
+index 5468c34032b3e7906c18b419a138eefaa75d145e..0318cce32e6772e2c50856636e662a6da1600f86 100644
 --- a/zig/src/server/tool_parse.zig
 +++ b/zig/src/server/tool_parse.zig
 @@ -23,7 +23,7 @@ pub const wrapCalls = tool_streaming.wrapCalls;
@@ -593,7 +592,7 @@ index 5468c3403..0318cce32 100644
      }
      if (try functionBlock(a, block, schemas, complete)) |c| return c;
 diff --git a/zig/src/server/tool_parse_test.zig b/zig/src/server/tool_parse_test.zig
-index 2186606b9..42e9b9701 100644
+index 2186606b95bfcae8c0a1da96efd8e24e56ed3613..42e9b97014acd4a97076f4edb4b9276383a8101a 100644
 --- a/zig/src/server/tool_parse_test.zig
 +++ b/zig/src/server/tool_parse_test.zig
 @@ -571,4 +571,5 @@ test "GLM pairs from the cached key and value ends are the pairs each key's own
@@ -603,7 +602,7 @@ index 2186606b9..42e9b9701 100644
 +    _ = @import("tool_call_wrapper_parse_test.zig");
  }
 diff --git a/zig/src/server/tool_stream.zig b/zig/src/server/tool_stream.zig
-index b721b5662..f1032fc3c 100644
+index b721b566252f8b3e55f1043ac5a746c46191379c..f1032fc3c66bc8b6f112a6201ac0ab4d83371700 100644
 --- a/zig/src/server/tool_stream.zig
 +++ b/zig/src/server/tool_stream.zig
 @@ -78,6 +78,7 @@ pub const Streamer = struct {

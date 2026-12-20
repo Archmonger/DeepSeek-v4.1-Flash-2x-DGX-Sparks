@@ -11,10 +11,10 @@
   <a href="https://x.com/MiaAI_lab" target="_blank" rel="noopener noreferrer" style="display:inline-block;margin:0 8px;vertical-align:middle;"><img src="https://img.shields.io/badge/Follow%20me%20on%20X-000000?style=for-the-badge&logo=x&logoColor=white" alt="Follow Mia on X" height="28" style="height:28px;width:auto;vertical-align:middle;border:0;" /></a>
 </p>
 
-Serve **DeepSeek-V4.1-Flash** (`EXL3 1.7.1`, `mul1` codebook, `2.92 bpw`) on two NVIDIA DGX Sparks (GB10 `sm_121`, 128 GB unified memory each, linked via dual-rail 200 GbE ConnectX-7 RoCEv2) through an OpenAI-compatible API, using upstream [TensorFold](https://github.com/ashhart/TensorFold) (`dsv41-serve`) with GB10/TP2 optimization patches (`zig/patches-upstream/0001`–`0121`).
+Serve **DeepSeek-V4.1-Flash** (`EXL3 1.7.1`, `mul1` codebook, `2.92 bpw`) on two NVIDIA DGX Sparks (GB10 `sm_121`, 128 GB unified memory each, linked via dual-rail 200 GbE ConnectX-7 RoCEv2) through an OpenAI-compatible API, using upstream [TensorFold](https://github.com/ashhart/TensorFold) (`dsv41-serve`) with GB10/TP2 optimization patches (`zig/patches-upstream/0001`–`0118`).
 
 - **API:** OpenAI-compatible & Anthropic Messages at `http://<head>:8888/v1` (thinking on/off, tool calling, OpenAI `prediction` copy-drafting, 1214 `tokenize_prompt` control-token boundaries, **vision up to 50 images + video (`video_url`)**, DSpark speculative decoding).
-- **Engine:** Upstream [ashhart/TensorFold](https://github.com/ashhart/TensorFold) (`83b5b7f1`, Zig 0.17.0, `sm_121`) + 121 CUDA/Zig patches (`zig/patches-upstream/0001`–`0121`; `0111`–`0121` are the open upstream PRs #257, #259, #262, #263, #267, #271, #273, #274, #277 and #278, merged and conflict-resolved against each other), TP=2 (one rank per Spark) + GPU vision/video sidecar (`dsv41-vision` on rank 0).
+- **Engine:** Upstream [ashhart/TensorFold](https://github.com/ashhart/TensorFold) (`83b5b7f1`, Zig 0.17.0, `sm_121`) + 126 CUDA/Zig patches (`zig/patches-upstream/0001`–`0126`; `0119`–`0126` are this fork's merges of upstream PRs #257, #262, #263, #267, #274 and #278, rebased onto v1.5.1), TP=2 (one rank per Spark) + GPU vision/video sidecar (`dsv41-vision` on rank 0).
 - **Total KV Cache:** **1,572,864 tokens (1.5M) shared FP8 MLA KV pool** (`fp8_bf16`, `1,790 B/token`, `2.62 GiB/rank`, replicated `KV_SPLIT=0`) with **1,048,576 tokens (1M) native max context per stream** across up to **4 concurrent streams** (`PARALLEL=4`), leaving `~5.2–6.3 GiB` free RAM per Spark after load (including GPU vision sidecar).
 - **Versions:** `main` / tag `v1214` serves **DeepSeek-V4.1-Flash-1214** (`mul1` EXL3); for the older **1017** checkpoint (`mcg` EXL3), use `git checkout v1017` (or branch `1017`).
 - **One command:** `./start.sh` prepares and starts both ranks; `./stop.sh` stops both cleanly.
@@ -25,7 +25,29 @@ Serve **DeepSeek-V4.1-Flash** (`EXL3 1.7.1`, `mul1` codebook, `2.92 bpw`) on two
 
 Measured on 2× NVIDIA DGX Spark (dual-rail 200 GbE RoCEv2, `EXPERT_TOPP=0.85`, DSpark drafts on, `SPARK_ATTIC=1`, `VISION=1`) with `tools/bench.py` (`T=0`, thinking off), all opt-in settings at their defaults. Each value is the median of 3 runs.
 
-### Prefill (cold, uncached)
+### Decode — SparkDash Prose (`temp 1.0`, thinking on, `top_k 20`)
+
+| Concurrency | Aggregate (tok/s) | Per-Stream (tok/s) | TTFT |
+| --- | ---: | ---: | ---: |
+| **×1** | **66.2** | **66.2** | `260 ms` |
+| **×2** | **93.3** | **48.3** | `435 ms` |
+| **×3** | **114.2** | **40.0** | `405 ms` |
+| **×4** | **129.6** | **35.6** | `668 ms` |
+
+### Prefill — SparkDash (2K → 256K)
+
+| Context | Prompt Tokens | Prefill (tok/s) | TTFT |
+| --- | ---: | ---: | ---: |
+| **2K** | `2,069` | **2,985.4** | `931 ms` |
+| **4K** | `4,115` | **2,688.7** | `1.77 s` |
+| **8K** | `8,209` | **2,944.8** | `3.03 s` |
+| **16K** | `16,402` | **3,003.5** | `5.70 s` |
+| **32K** | `32,787` | **3,005.7** | `11.15 s` |
+| **64K** | `65,552` | **2,906.7** | `22.79 s` |
+| **128K** | `131,090` | **2,656.0** | `49.60 s` |
+| **256K** | `262,164` | **2,327.9** | `112.86 s` |
+
+### Prefill (cold, uncached; this fork, before the v1.5.1 merge)
 
 | Context | Prompt Tokens | Prefill (tok/s) | TTFT |
 | --- | ---: | ---: | ---: |
@@ -48,7 +70,7 @@ Single-stream decode (`decode` suite, 256 tokens): **57.1 tok/s**, TTFT `0.20 s`
 
 | Benchmark | Result | Notes |
 | --- | ---: | --- |
-| **Prose `T=1.0` (`top_k=20`, C=1..4)** | **63.7 / 95.6 / 112.8 / 130.5 tok/s** | `63.7 / 49.6 / 39.4 / 34.7 tok/s` per stream (thinking on) |
+| **Prose `T=1.0` (`top_k=20`, C=1..4)** | **66.2 / 93.3 / 114.2 / 129.6 tok/s** | `66.2 / 48.3 / 40.0 / 35.6 tok/s` per stream (thinking on) |
 | **Code `T=1.0 / T=0.7` (`top_p=0.95`, C=1)** | **86–93 tok/s** | up to **99.0 tok/s** peak |
 | **OpenAI `prediction` Copy-Drafting (`T=0`, C=1)** | **196.4 tok/s** | **2.07×** speedup vs `95.0 tok/s` off (0 diffs; `COPY_DRAFTER=1`, `COPY_FIRST=1`, `PREDICTION=1`) |
 | **Structured `T=0` (C=1)** | **131.6 tok/s** | exact greedy SHA parity |
@@ -77,7 +99,7 @@ cp scripts/local.sh.example scripts/local.sh
 # Download the EXL3 mul1 checkpoint (198 GiB) to MODEL_DIR on the head; prepare.sh does not fetch it, only syncs it to the worker
 hf download Mia-AiLab/DeepSeek-V4.1-Flash-1214-EXL3-v3-2.9bpw \
   --local-dir ~/models/hf/DeepSeek-V4.1-Flash-1214-EXL3-v3-2.9bpw
-./scripts/prepare.sh   # builds Docker image (0001-0111), syncs weights, downloads (~189 GiB) and packs Engram, generates sm_121 AOT assets
+./scripts/prepare.sh   # builds Docker image (0001-0126), syncs weights, downloads (~189 GiB) and packs Engram, generates sm_121 AOT assets
 ./start.sh             # launches rank 1 on worker, rank 0 on head, runs smoke test
 
 # Or serve the DERISKED EXL3 variant (reuses the same packed Engram shards):
@@ -210,8 +232,11 @@ scripts/nodes.sh             SSH worker helpers, CX7 dual-rail RoCE detection
 scripts/prepare.sh           Docker build, weight sync, Engram packing, sm_121 AOT assets
 scripts/generate_assets.sh   engram-token-map.bin, rope.bin, and Triton AOT cubin builder
 scripts/memguard.sh          OOM memory watchdog on both Sparks
+scripts/fleet-doctor.py      2-Spark live health, RoCE, thermal, and image/env parity check
+scripts/weights-integrity.py fast/full SHA-256 manifest generator and verifier across both Sparks
+scripts/hang-capture.sh      two-node hang diagnostic bundle collector
 zig/Dockerfile               reproducible Zig 0.17.0 + CUDA sm_121 build
-zig/patches-upstream/        patches 0001-0111 applied onto ashhart/TensorFold @ 83b5b7f1
+zig/patches-upstream/        patches 0001-0126 applied onto ashhart/TensorFold @ 83b5b7f1
 tools/vision/                DeepSeek-V4.1 ViT+Aligner + PyAV video frame extraction sidecar
 tools/                       bench.py, validate.py, smoke.py, exact.py, needle.py
 ```
@@ -221,4 +246,5 @@ tools/                       bench.py, validate.py, smoke.py, exact.py, needle.p
 ## License & Credits
 
 - Recipe scripts and patches: Apache-2.0 ([`LICENSE`](LICENSE), [`NOTICE`](NOTICE)).
-- Built on **[DeepSeek-V4.1-Flash](https://huggingface.co/deepseek-ai)** (MIT), **[ExLlamaV3](https://github.com/turboderp-org/exllamav3)** by turboderp (MIT), and **[TensorFold](https://github.com/ashhart/TensorFold)** by Ash Hart and contributors (Apache-2.0). Full contributor list in [`CREDITS.md`](CREDITS.md).
+- Built on **[DeepSeek-V4.1-Flash](https://huggingface.co/deepseek-ai)** (MIT), **[ExLlamaV3](https://github.com/turboderp-org/exllamav3)** by turboderp (MIT), and **[TensorFold](https://github.com/ashhart/TensorFold)** by Ash Hart and contributors (Apache-2.0).
+- `v1.5.0` lossless engine, vision, and 2-Spark fleet tooling ports draw on the sister 4× DGX Spark recipe ([`MiaAI-Lab/DeepSeek-V4.1-Flash-1214-4x-DGX-Sparks`](https://github.com/MiaAI-Lab/DeepSeek-V4.1-Flash-1214-4x-DGX-Sparks) / [`Picom-code/pico-dgx-ds4`](https://github.com/Picom-code/pico-dgx-ds4) by [`@Picom-code`](https://github.com/Picom-code), MIT), including isolated truncated-JPEG recovery by [`@Suoriks`](https://github.com/Suoriks) (PR `#13`, MIT), `hang-capture.sh` by [`@njs-io`](https://github.com/njs-io) (MIT), and fleet-doctor / weight-integrity concepts inspired by Christopher Owen ([`@christopherowen/spark-ds41f`](https://github.com/christopherowen/spark-ds41f)). Full contributor list in [`CREDITS.md`](CREDITS.md).

@@ -1306,6 +1306,100 @@ exit 0
                 p.kill()
                 p.wait()
 
+    def test_pico_ports_defaults_and_forwarding(self):
+        # Default MAX_TOKENS is 262144 (prevents silent 32K thinking truncation).
+        out = subprocess.check_output(
+            [
+                BASH,
+                "-c",
+                "source ./scripts/config.sh; "
+                "tf=(); dsv41_engine_env tf; "
+                'printf "MAX=%s\\n" "$MAX_TOKENS"; '
+                'printf "%s\\n" "${tf[@]}"',
+            ],
+            cwd=str(self.repo),
+            text=True,
+        )
+        self.assertIn("MAX=262144", out)
+
+        env2 = dict(os.environ)
+        env2.update({"ROCE_EXT_VERBS": "0", "ROCE_INLINE": "512", "L2PF_SKIP_IX": "0"})
+        out2 = subprocess.check_output(
+            [
+                BASH,
+                "-c",
+                "source ./scripts/config.sh; "
+                "tf=(); dsv41_engine_env tf; "
+                'printf "%s\\n" "${tf[@]}"',
+            ],
+            cwd=str(self.repo),
+            env=env2,
+            text=True,
+        )
+        self.assertIn("TF_TP_ROCE_EXT_VERBS=0", out2)
+        self.assertIn("TF_TP_ROCE_INLINE=512", out2)
+        self.assertIn("TF_DSV41_L2PF_SKIP_IX=0", out2)
+
+
+class VisionStartupFailure(StartRestart):
+    """start.sh fails fast with logs and CUDA guidance when dsv41-vision exits early."""
+
+    def setUp(self):
+        super().setUp()
+        # Use a free closed port so vision_ready() fails immediately without hitting any live service.
+        import socket
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+            s.bind(("127.0.0.1", 0))
+            self.closed_port = str(s.getsockname()[1])
+
+    def mark_exited(self, host, name, log_text):
+        d = self.sim / "hosts" / host
+        d.mkdir(parents=True, exist_ok=True)
+        with (d / "exited").open("a") as f:
+            f.write(name + "\n")
+        (d / f"logs.{name}").write_text(log_text)
+
+    def test_head_vision_exits_early_with_cuda_error_fails_fast(self):
+        import time
+        self.mark_exited("head", "dsv41-vision", "Traceback:\nRuntimeError: No CUDA GPUs are available\n")
+        t0 = time.monotonic()
+        code, out = self.run_script(["start.sh"], {
+            "PREPARE": "0", "VISION": "1", "VISION_ON_WORKER": "0",
+            "VISION_PORT": self.closed_port, "VISION_WAIT": "60",
+        })
+        elapsed = time.monotonic() - t0
+        self.assertNotEqual(code, 0, out)
+        self.assertLess(elapsed, 5.0, f"expected fail-fast, took {elapsed:.1f}s: {out}")
+        self.assertIn("exited early (code 1)", out)
+        self.assertIn("RuntimeError: No CUDA GPUs are available", out)
+        self.assertIn("nvidia-ctk", out)
+
+    def test_worker_vision_exits_early_with_cuda_error_fails_fast(self):
+        import time
+        self.mark_exited("w1", "dsv41-vision", "Traceback:\nRuntimeError: No CUDA GPUs are available\n")
+        t0 = time.monotonic()
+        code, out = self.run_script(["start.sh"], {
+            "PREPARE": "0", "VISION": "1", "VISION_ON_WORKER": "1",
+            "VISION_PORT": self.closed_port, "VISION_WAIT": "60",
+        })
+        elapsed = time.monotonic() - t0
+        self.assertNotEqual(code, 0, out)
+        self.assertLess(elapsed, 15.0, f"expected fail-fast (not 60s wait), took {elapsed:.1f}s: {out}")
+        self.assertIn("dsv41-vision on w1 exited early (code 1)", out)
+        self.assertIn("RuntimeError: No CUDA GPUs are available", out)
+        self.assertIn("nvidia-ctk", out)
+
+    def test_running_vision_timeout_prints_logs(self):
+        d = self.sim / "hosts" / "head"
+        d.mkdir(parents=True, exist_ok=True)
+        (d / "logs.dsv41-vision").write_text("loading vision weights...\n")
+        code, out = self.run_script(["start.sh"], {
+            "PREPARE": "0", "VISION": "1", "VISION_ON_WORKER": "0",
+            "VISION_PORT": self.closed_port, "VISION_WAIT": "1",
+        })
+        self.assertNotEqual(code, 0, out)
+        self.assertIn("vision sidecar failed health check", out)
+        self.assertIn("loading vision weights...", out)
 
 class PreparedOnlyKnobs(StartRestart):
     """PREPARED_ONLY and PREPARED_KEY forwarding, validation, and model_fingerprint fallback (#264)."""

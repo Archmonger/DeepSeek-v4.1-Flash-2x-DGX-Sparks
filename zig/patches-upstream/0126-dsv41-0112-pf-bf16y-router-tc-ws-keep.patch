@@ -18,9 +18,8 @@ Subject: [PATCH] dsv41: 0112 prefill MoE BF16 y + combine_add_bf16, Tensor
  .../families/deepseek_v41/serve_knobs_apply.zig    |  8 ++++
  zig/src/platform/environment_dsv41_rules.zig       |  3 ++
  13 files changed, 180 insertions(+), 14 deletions(-)
-
 diff --git a/zig/kernels/cuda/deepseek_v41/router_gemv.cu b/zig/kernels/cuda/deepseek_v41/router_gemv.cu
-index e58512308..ab77415cc 100644
+index e585123089acb2d06c70e2f826740cadd60e13ad..ab77415cc643fca369a6e54cf3fecdfe087eaa82 100644
 --- a/zig/kernels/cuda/deepseek_v41/router_gemv.cu
 +++ b/zig/kernels/cuda/deepseek_v41/router_gemv.cu
 @@ -560,3 +560,21 @@ template __global__ void dsv41_rg::narrow_kernel<10, 2>(const dsv41_rg::Args);
@@ -46,7 +45,7 @@ index e58512308..ab77415cc 100644
 +    }
 +}
 diff --git a/zig/kernels/cuda/exl3_block/x3gm_fp8.cuh b/zig/kernels/cuda/exl3_block/x3gm_fp8.cuh
-index aa115dedc..377959471 100644
+index aa115dedcff416166b1ed47dacc12dbff53fc0fa..3779594718cefd9c410476137e8ce990376561e4 100644
 --- a/zig/kernels/cuda/exl3_block/x3gm_fp8.cuh
 +++ b/zig/kernels/cuda/exl3_block/x3gm_fp8.cuh
 @@ -141,7 +141,7 @@ __device__ __forceinline__ void kloop3_fp8(float (&acc)[MTL][NG][4], const unsig
@@ -143,7 +142,7 @@ index aa115dedc..377959471 100644
 +
  }  // extern "C"
 diff --git a/zig/src/cuda/exl3_block_exl3.zig b/zig/src/cuda/exl3_block_exl3.zig
-index ea980c763..f85b3f1d3 100644
+index ea980c76308b86621a16d3fea8aa6192eddbe574..f85b3f1d340fb0e8c29321c7f5873e70d16674ec 100644
 --- a/zig/src/cuda/exl3_block_exl3.zig
 +++ b/zig/src/cuda/exl3_block_exl3.zig
 @@ -485,6 +485,8 @@ pub const Ops = struct {
@@ -156,7 +155,7 @@ index ea980c763..f85b3f1d3 100644
      pub fn gmLaunch(o: Ops, g: Gm, args: GmArgs, ticket: bool) !void {
          if (g.per_sm == 0) return error.Unsupported; // "the configuration does not fit an SM"
 diff --git a/zig/src/cuda/exl3_block_x3gm.zig b/zig/src/cuda/exl3_block_x3gm.zig
-index dd6328da5..876acfb86 100644
+index dd6328da5427a8e6978a093513bd69274e1af88c..876acfb862244a5f042c595b81d3d54d106918a2 100644
 --- a/zig/src/cuda/exl3_block_x3gm.zig
 +++ b/zig/src/cuda/exl3_block_x3gm.zig
 @@ -387,6 +387,8 @@ pub const GmFp8 = struct {
@@ -221,7 +220,7 @@ index dd6328da5..876acfb86 100644
      try std.testing.expectEqual(GmShape{ .threads = 512, .smem = 55296 }, gmFp8Shape(2, 2, .{ 1, 8, 4, 3, 4 }));
      try std.testing.expectEqual(GmShape{ .threads = 512, .smem = 43008 }, gmFp8Shape(2, 1, .{ 1, 8, 4, 3, 4 }));
 diff --git a/zig/src/families/deepseek_v41/block.zig b/zig/src/families/deepseek_v41/block.zig
-index 3a5fc74c3..fc108ead8 100644
+index 0842b7402851e99f8ef018abba0ec1a449e89926..0a497206060b776561453e18ee965fba01b62cf1 100644
 --- a/zig/src/families/deepseek_v41/block.zig
 +++ b/zig/src/families/deepseek_v41/block.zig
 @@ -105,6 +105,8 @@ pub const Options = struct {
@@ -234,7 +233,7 @@ index 3a5fc74c3..fc108ead8 100644
      pf_overlap: i64 = 0,
      /// TF_DSV41_PF_OVERLAP_SITE (with pf_overlap): all exchange pieces on the side stream, the next site in row pieces
 diff --git a/zig/src/families/deepseek_v41/block_prefill_moe.zig b/zig/src/families/deepseek_v41/block_prefill_moe.zig
-index 6690c29c4..0f649cff8 100644
+index 6690c29c40b4c1982f57db7feb0759f129359bc4..0f649cff84227d223324ca1e980dd8ee43b12386 100644
 --- a/zig/src/families/deepseek_v41/block_prefill_moe.zig
 +++ b/zig/src/families/deepseek_v41/block_prefill_moe.zig
 @@ -107,7 +107,9 @@ pub fn moeRows(s: *Seg, L: u32, n: i64, x: Arg, comptime bias: []const u8, part:
@@ -258,7 +257,7 @@ index 6690c29c4..0f649cff8 100644
                      yr,
                      try rowsOf(e, part, .bf16, r[0], m, D),
 diff --git a/zig/src/families/deepseek_v41/env_validate_test.zig b/zig/src/families/deepseek_v41/env_validate_test.zig
-index 970dc74f0..627092604 100644
+index 970dc74f00b97e35644931fa6385ca045cb0b54f..62709260421a3cafbb21db20cb3022c74c70c8b0 100644
 --- a/zig/src/families/deepseek_v41/env_validate_test.zig
 +++ b/zig/src/families/deepseek_v41/env_validate_test.zig
 @@ -50,7 +50,7 @@ test "DeepSeek strict env: the shared table holds every runtime setting in its f
@@ -271,7 +270,7 @@ index 970dc74f0..627092604 100644
  }
  
 diff --git a/zig/src/families/deepseek_v41/forward_prefill_k4.zig b/zig/src/families/deepseek_v41/forward_prefill_k4.zig
-index 8425c4fa3..bc7e8a96c 100644
+index 8425c4fa3d94082ca8bc069136aa6aecc2a551d5..bc7e8a96c69c1e98c757ea03626969c3ce07774a 100644
 --- a/zig/src/families/deepseek_v41/forward_prefill_k4.zig
 +++ b/zig/src/families/deepseek_v41/forward_prefill_k4.zig
 @@ -122,6 +122,8 @@ pub const K4 = struct {
@@ -343,7 +342,7 @@ index 8425c4fa3..bc7e8a96c 100644
      if (ws.plan) |pl| for (pl.sizes.keys()) |k| {
          if (std.mem.indexOf(u8, k, K4.tag) != null) f.runner.forget(k);
 diff --git a/zig/src/families/deepseek_v41/kernels.zig b/zig/src/families/deepseek_v41/kernels.zig
-index 60fc8b1ad..a3fa31bab 100644
+index 60fc8b1ad2fad1a3f5cac7188154f5b95f2a17fc..a3fa31bab948a6961a7c1250d9c707351a952e75 100644
 --- a/zig/src/families/deepseek_v41/kernels.zig
 +++ b/zig/src/families/deepseek_v41/kernels.zig
 @@ -143,6 +143,14 @@ pub const Kernels = struct {
@@ -371,7 +370,7 @@ index 60fc8b1ad..a3fa31bab 100644
  
      pub fn kvStore(k: *const Kernels, s: cuda.Stream) kv_glue.Ops {
 diff --git a/zig/src/families/deepseek_v41/kernels_ops.zig b/zig/src/families/deepseek_v41/kernels_ops.zig
-index 059da77a9..131e88a28 100644
+index 059da77a95379055ef24ceef92066844687ea8af..131e88a28e254cde204e16b216e8c3cda65e6eee 100644
 --- a/zig/src/families/deepseek_v41/kernels_ops.zig
 +++ b/zig/src/families/deepseek_v41/kernels_ops.zig
 @@ -35,6 +35,9 @@ pub const Functions = struct {
@@ -422,7 +421,7 @@ index 059da77a9..131e88a28 100644
          args.add(a);
          if (ew == 0) {
 diff --git a/zig/src/families/deepseek_v41/kernels_replay_experts.zig b/zig/src/families/deepseek_v41/kernels_replay_experts.zig
-index 34ddb918d..0d4ae053e 100644
+index 34ddb918dca18c8a1b2fe7ef1c2778389b96f613..0d4ae053ed3747976265e01e4b53df4cae528b07 100644
 --- a/zig/src/families/deepseek_v41/kernels_replay_experts.zig
 +++ b/zig/src/families/deepseek_v41/kernels_replay_experts.zig
 @@ -231,7 +231,12 @@ pub fn expertsExt(o: exl3.Ops, func: []const u8, args: []const Arg, kwargs: []co
@@ -465,7 +464,7 @@ index 34ddb918d..0d4ae053e 100644
              try o.gm3Down(exl3.v3_default.dn, xd_t.ptr, try c.ptr(1), try c.ptr(2), try c.ptr(3), try c.ptr(4), try c.ptr(5), try c.ptr(6), try c.ptr(7), try c.ptr(8), try c.ptr(9), try c.ptr(10), K, N, try c.boolean(14, true), try c.boolean(15, false));
          } else {
 diff --git a/zig/src/families/deepseek_v41/serve_knobs_apply.zig b/zig/src/families/deepseek_v41/serve_knobs_apply.zig
-index 649fc1448..ba49c2267 100644
+index 649fc1448d6ede6a5d8c4e915a485c21c698ecb2..ba49c2267649d41d6cc101ed590e78fd1139a5b2 100644
 --- a/zig/src/families/deepseek_v41/serve_knobs_apply.zig
 +++ b/zig/src/families/deepseek_v41/serve_knobs_apply.zig
 @@ -84,6 +84,14 @@ pub fn apply(f: *Forward, a: std.mem.Allocator, io: std.Io, rank: u32) !void {
@@ -484,10 +483,10 @@ index 649fc1448..ba49c2267 100644
      pf.state(f).mode = try prefillMode(&env);
      pf.state(f).k4 = big;
 diff --git a/zig/src/platform/environment_dsv41_rules.zig b/zig/src/platform/environment_dsv41_rules.zig
-index bdc1ff18f..c5e89b6d3 100644
+index 83b138b864251b789182dba1fe0bef964e10b404..e4783ca73c95a602f4bab712c79f1a44a4a69b4a 100644
 --- a/zig/src/platform/environment_dsv41_rules.zig
 +++ b/zig/src/platform/environment_dsv41_rules.zig
-@@ -52,6 +52,9 @@ pub const rules = [_]Rule{
+@@ -53,6 +53,9 @@ pub const rules = [_]Rule{
      .{ .name = "TF_DSV41_DSPARK_EMIT_J", .scope = .dsv41, .kind = .u32, .min = 0, .max = 5, .forms = "0 (J==W) or decoupled FULL Markov emission depth 1..W" },
      .{ .name = "TF_DSV41_PF_DENSE_FP8", .scope = .dsv41, .kind = .flag, .forms = "0 or 1" },
      .{ .name = "TF_DSV41_PF_MOE_FP8", .scope = .dsv41, .kind = .flag, .forms = "0 or 1" },

@@ -21,9 +21,8 @@ Combined with 0112-dsv41-0112-prepared-only-boot (series-resolved).
  .../families/deepseek_v41/prepared_safety_test.zig | 393 ++++++++++++++++++++
  zig/src/platform/environment_dsv41_rules.zig       |   2 +
  15 files changed, 1865 insertions(+), 70 deletions(-)
-
 diff --git a/build.zig b/build.zig
-index 0796dbb8b..18265e416 100644
+index 0796dbb8bdc14abaa72f3555bd66a3aecbadeea9..18265e416381ecae6b112560de127e6395f6c52d 100644
 --- a/build.zig
 +++ b/build.zig
 @@ -76,7 +76,8 @@ pub fn build(b: *std.Build) void {
@@ -46,7 +45,7 @@ index 0796dbb8b..18265e416 100644
      const ids_files = b.addWriteFiles();
      _ = ids_files.addCopyFile(b.path("zig/src/families/nemotron/draft_ids.txt"), "draft_ids.txt");
 diff --git a/zig/build/dsv41_cuda.zig b/zig/build/dsv41_cuda.zig
-index 5389dc980..4bb5f00dc 100644
+index 5389dc980cb6c92e61fcf1055743c57ae5f145df..4bb5f00dc8474ccf030d47dc7794535541ef50bd 100644
 --- a/zig/build/dsv41_cuda.zig
 +++ b/zig/build/dsv41_cuda.zig
 @@ -52,6 +52,9 @@ pub fn assemble(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.b
@@ -60,7 +59,7 @@ index 5389dc980..4bb5f00dc 100644
      _ = @import("dsv41_images.zig").module(b, b.graph.host, .Debug, runtime(b, b.graph.host, false), null);
      const check_target = b.resolveTargetQuery(.{ .cpu_arch = b.graph.host.result.cpu.arch, .os_tag = .linux, .abi = .gnu });
 diff --git a/zig/build/dsv41_shared.zig b/zig/build/dsv41_shared.zig
-index f599252ec..93d78ae93 100644
+index f599252ecca2a472e419480c417354c116c75fd1..93d78ae93f5a22c1b23345aa60450e3023a62ade 100644
 --- a/zig/build/dsv41_shared.zig
 +++ b/zig/build/dsv41_shared.zig
 @@ -11,9 +11,13 @@ pub fn moduleAt(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.b
@@ -79,7 +78,7 @@ index f599252ec..93d78ae93 100644
      const read_step = b.step("test-dsv41-direct-host", "Pack direct and buffered bytes against mappings without devices");
      inline for (.{ "0", "1" }) |mode| {
 diff --git a/zig/src/families/deepseek_v41/cuda_model.zig b/zig/src/families/deepseek_v41/cuda_model.zig
-index d1d7c534d..970c2249d 100644
+index d1d7c534dda48af5824632aa83b6039ed160922e..970c2249d62ba6fd8d4ba0ae6ae929ddc9665369 100644
 --- a/zig/src/families/deepseek_v41/cuda_model.zig
 +++ b/zig/src/families/deepseek_v41/cuda_model.zig
 @@ -36,7 +36,6 @@ const l2pf_mod = @import("l2pf.zig");
@@ -178,7 +177,7 @@ index d1d7c534d..970c2249d 100644
              fn of(ns: i96) f64 {
                  return @as(f64, @floatFromInt(ns)) / 1e6;
 diff --git a/zig/src/families/deepseek_v41/env_validate_test.zig b/zig/src/families/deepseek_v41/env_validate_test.zig
-index cf820207f..919d38fa5 100644
+index cf820207f99cfea633704965a33bc434fd52d424..919d38fa5c96294ea8291dfb8f8bba049bb291ac 100644
 --- a/zig/src/families/deepseek_v41/env_validate_test.zig
 +++ b/zig/src/families/deepseek_v41/env_validate_test.zig
 @@ -50,7 +50,7 @@ test "DeepSeek strict env: the shared table holds every runtime setting in its f
@@ -203,7 +202,7 @@ index cf820207f..919d38fa5 100644
 +    try check("TF_DSV41_PREPARED_KEY", "00000000000000000000000000000000aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", true);
 +}
 diff --git a/zig/src/families/deepseek_v41/prepared.zig b/zig/src/families/deepseek_v41/prepared.zig
-index d60616ad5..5c8bea352 100644
+index d60616ad56fedfee9a51053f778b809e591062bc..5c8bea3521c1dddc3e71242184195dcdb3428759 100644
 --- a/zig/src/families/deepseek_v41/prepared.zig
 +++ b/zig/src/families/deepseek_v41/prepared.zig
 @@ -3,11 +3,13 @@ const std = @import("std");
@@ -449,7 +448,7 @@ index d60616ad5..5c8bea352 100644
  test "prepared key: the image bias gets its own folder; a text-only key keeps its name" {
 diff --git a/zig/src/families/deepseek_v41/prepared_admission_test.zig b/zig/src/families/deepseek_v41/prepared_admission_test.zig
 new file mode 100644
-index 000000000..3962a2cf9
+index 0000000000000000000000000000000000000000..3962a2cf92733ab816d118db811ef4bd5d31f4cb
 --- /dev/null
 +++ b/zig/src/families/deepseek_v41/prepared_admission_test.zig
 @@ -0,0 +1,49 @@
@@ -504,7 +503,7 @@ index 000000000..3962a2cf9
 +}
 diff --git a/zig/src/families/deepseek_v41/prepared_digest_test.zig b/zig/src/families/deepseek_v41/prepared_digest_test.zig
 new file mode 100644
-index 000000000..5cb57b1f5
+index 0000000000000000000000000000000000000000..5cb57b1f5ed1ee0fb7a5c9d032cd9e1e2554452d
 --- /dev/null
 +++ b/zig/src/families/deepseek_v41/prepared_digest_test.zig
 @@ -0,0 +1,410 @@
@@ -920,7 +919,7 @@ index 000000000..5cb57b1f5
 +}
 diff --git a/zig/src/families/deepseek_v41/prepared_env_test.zig b/zig/src/families/deepseek_v41/prepared_env_test.zig
 new file mode 100644
-index 000000000..dba87d35d
+index 0000000000000000000000000000000000000000..dba87d35d6860f1323762c6a372417909584745d
 --- /dev/null
 +++ b/zig/src/families/deepseek_v41/prepared_env_test.zig
 @@ -0,0 +1,47 @@
@@ -973,7 +972,7 @@ index 000000000..dba87d35d
 +}
 diff --git a/zig/src/families/deepseek_v41/prepared_geometry.zig b/zig/src/families/deepseek_v41/prepared_geometry.zig
 new file mode 100644
-index 000000000..79054a97d
+index 0000000000000000000000000000000000000000..79054a97dcd07dd3a32ba25dd62fc2f58fee8161
 --- /dev/null
 +++ b/zig/src/families/deepseek_v41/prepared_geometry.zig
 @@ -0,0 +1,141 @@
@@ -1120,7 +1119,7 @@ index 000000000..79054a97d
 +}
 diff --git a/zig/src/families/deepseek_v41/prepared_json.zig b/zig/src/families/deepseek_v41/prepared_json.zig
 new file mode 100644
-index 000000000..11fd8cf64
+index 0000000000000000000000000000000000000000..11fd8cf644c7eb4dbe66cf5f76d6c1aa9c499413
 --- /dev/null
 +++ b/zig/src/families/deepseek_v41/prepared_json.zig
 @@ -0,0 +1,51 @@
@@ -1177,7 +1176,7 @@ index 000000000..11fd8cf64
 +}
 diff --git a/zig/src/families/deepseek_v41/prepared_only.zig b/zig/src/families/deepseek_v41/prepared_only.zig
 new file mode 100644
-index 000000000..720dbc5b8
+index 0000000000000000000000000000000000000000..720dbc5b81b114173adfeaf37c4a13f099897e20
 --- /dev/null
 +++ b/zig/src/families/deepseek_v41/prepared_only.zig
 @@ -0,0 +1,275 @@
@@ -1458,7 +1457,7 @@ index 000000000..720dbc5b8
 +}
 diff --git a/zig/src/families/deepseek_v41/prepared_only_test.zig b/zig/src/families/deepseek_v41/prepared_only_test.zig
 new file mode 100644
-index 000000000..1f77a9204
+index 0000000000000000000000000000000000000000..1f77a9204d69272fcfe3f21893a315f022d8d1f2
 --- /dev/null
 +++ b/zig/src/families/deepseek_v41/prepared_only_test.zig
 @@ -0,0 +1,355 @@
@@ -1819,7 +1818,7 @@ index 000000000..1f77a9204
 +}
 diff --git a/zig/src/families/deepseek_v41/prepared_safety_test.zig b/zig/src/families/deepseek_v41/prepared_safety_test.zig
 new file mode 100644
-index 000000000..1881eb97e
+index 0000000000000000000000000000000000000000..1881eb97e6d014ad32a4236bb185bded408d1b84
 --- /dev/null
 +++ b/zig/src/families/deepseek_v41/prepared_safety_test.zig
 @@ -0,0 +1,393 @@
@@ -2217,7 +2216,7 @@ index 000000000..1881eb97e
 +    try t.expectError(error.BadPreparedManifest, only.open(a, io, root, 0, 1, null));
 +}
 diff --git a/zig/src/platform/environment_dsv41_rules.zig b/zig/src/platform/environment_dsv41_rules.zig
-index 8ec73002c..637a1e818 100644
+index 15dbdb1303f10d710a7909d6c0fff5c93459ac29..b58ccf1fd0201e5295ff699a26c5399fa60fb816 100644
 --- a/zig/src/platform/environment_dsv41_rules.zig
 +++ b/zig/src/platform/environment_dsv41_rules.zig
 @@ -3,6 +3,8 @@ const std = @import("std");

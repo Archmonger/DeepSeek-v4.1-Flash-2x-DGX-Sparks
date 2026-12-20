@@ -49,9 +49,8 @@ and nothing to keep (test-lane-*); the env rule (test-dsv41-env-host).
  zig/src/sessions/store.zig                         |  40 +++++++
  zig/src/sessions/store_test.zig                    | 117 +++++++++++++++++++
  14 files changed, 439 insertions(+), 12 deletions(-)
-
 diff --git a/docs/environment-names.md b/docs/environment-names.md
-index 97d6966d5..d0186fcd7 100644
+index 97d6966d56d4ac281b5da66b34b0836352606d50..d0186fcd708a78a1c04f05627c85c5a04cdaf251 100644
 --- a/docs/environment-names.md
 +++ b/docs/environment-names.md
 @@ -522,6 +522,7 @@ equal the default path's, so replies and tokens can change. [Environment validat
@@ -63,7 +62,7 @@ index 97d6966d5..d0186fcd7 100644
  | `TF_DSV41_PREPARED` | tool, test | loads |
  | `TF_DSV41_PREPARED_VERIFY` | tool, test | other |
 diff --git a/docs/environment.md b/docs/environment.md
-index 1a5e3aa8c..34b4aa14c 100644
+index 1a5e3aa8cb674d0b7db8f9a25aefe7c153e5730d..34b4aa14cea6429c1f7a096fe3c760e1ae428cc9 100644
 --- a/docs/environment.md
 +++ b/docs/environment.md
 @@ -638,6 +638,7 @@ Tool controls for decode-TP gates, KV checks and the session-slots CLI stay loca
@@ -75,7 +74,7 @@ index 1a5e3aa8c..34b4aa14c 100644
  | `TF_DSV41_STALL_EXIT_S` | whole watchdog seconds from 0 to 18446744073 (unset: no stall watchdog; blank refused) |
  | `TF_DSV41_GM_GU2` | 0 or 1 |
 diff --git a/zig/src/core/lane_host.zig b/zig/src/core/lane_host.zig
-index e297e6e86..38e84dca6 100644
+index e297e6e86c98ce25d82ba9847aa1a8149e2fc5e2..38e84dca6fc27cc9ad145cfb82e051bab081353b 100644
 --- a/zig/src/core/lane_host.zig
 +++ b/zig/src/core/lane_host.zig
 @@ -84,6 +84,7 @@ pub const LaneHost = struct {
@@ -87,7 +86,7 @@ index e297e6e86..38e84dca6 100644
      share: fill.Share = .{}, // prompt work's share of wall time beside decoding streams (lane_host_fill.zig)
      srpt: @import("lane_host_srpt.zig").Srpt = .{}, // TENSORFOLD_PREFILL_ORDER=srpt: less work left goes first
 diff --git a/zig/src/core/lane_host_end.zig b/zig/src/core/lane_host_end.zig
-index f1e91bf46..4ac2ad924 100644
+index f1e91bf46849254602b802af96fe16846ddadc87..4ac2ad924bb5e442f81b97553a69549fd5ec864d 100644
 --- a/zig/src/core/lane_host_end.zig
 +++ b/zig/src/core/lane_host_end.zig
 @@ -38,6 +38,10 @@ pub fn takeCancels(h: *LaneHost) void {
@@ -119,7 +118,7 @@ index f1e91bf46..4ac2ad924 100644
  pub fn failed(h: *const LaneHost, err: anyerror) void {
      if (h.failure) |f| f.call(f.ctx, err);
 diff --git a/zig/src/core/lane_host_interrupted_test.zig b/zig/src/core/lane_host_interrupted_test.zig
-index 9b139a1e8..8d3597957 100644
+index 9b139a1e8f68b130d38518c420e2d03a06a8d449..8d35979574072577f81cf81472903c66200be8cc 100644
 --- a/zig/src/core/lane_host_interrupted_test.zig
 +++ b/zig/src/core/lane_host_interrupted_test.zig
 @@ -315,3 +315,131 @@ test "interrupted prefill: cancellation spends its unneeded future promise on co
@@ -255,7 +254,7 @@ index 9b139a1e8..8d3597957 100644
 +    }
 +}
 diff --git a/zig/src/core/lane_rounds.zig b/zig/src/core/lane_rounds.zig
-index 64dd2b372..4285d2493 100644
+index c3ba3dc9c8740b1d29319fcec4f049ae13294818..63802e3a4641fd015ada133d42f96d0c1feb3c05 100644
 --- a/zig/src/core/lane_rounds.zig
 +++ b/zig/src/core/lane_rounds.zig
 @@ -50,6 +50,9 @@ pub const Rounds = struct {
@@ -269,7 +268,7 @@ index 64dd2b372..4285d2493 100644
          after: *const fn (ctx: *anyopaque, piece_s: f64, decode_s: f64) void,
      };
 diff --git a/zig/src/core/lanes/fake.zig b/zig/src/core/lanes/fake.zig
-index 85f12cd91..24bb527f1 100644
+index 85f12cd915519dddf0d19f21a142e9772508f5d2..24bb527f11820ef260cf8ead6e52e684617b3520 100644
 --- a/zig/src/core/lanes/fake.zig
 +++ b/zig/src/core/lanes/fake.zig
 @@ -86,6 +86,7 @@ pub const Fake = struct {
@@ -305,7 +304,7 @@ index 85f12cd91..24bb527f1 100644
          x.pieces_run += 1;
      }
 diff --git a/zig/src/families/deepseek_v41/env_validate_test.zig b/zig/src/families/deepseek_v41/env_validate_test.zig
-index d9f1492b7..537d9f129 100644
+index d9f1492b7907c544e1f07ddfa2d457c591eaa1f1..537d9f1297bdf24f8b106390b73dfb3c608f6458 100644
 --- a/zig/src/families/deepseek_v41/env_validate_test.zig
 +++ b/zig/src/families/deepseek_v41/env_validate_test.zig
 @@ -50,7 +50,7 @@ test "DeepSeek strict env: the shared table holds every runtime setting in its f
@@ -318,7 +317,7 @@ index d9f1492b7..537d9f129 100644
  }
  
 diff --git a/zig/src/families/deepseek_v41/kv/sched.zig b/zig/src/families/deepseek_v41/kv/sched.zig
-index 712b92292..784ba5118 100644
+index 712b92292d7793cf832c4cc7a90a7850f1ad92c4..784ba5118e3b332083284f400ae920a89c111e1b 100644
 --- a/zig/src/families/deepseek_v41/kv/sched.zig
 +++ b/zig/src/families/deepseek_v41/kv/sched.zig
 @@ -176,6 +176,7 @@ pub const Settings = struct {
@@ -529,7 +528,7 @@ index 712b92292..784ba5118 100644
      _ = @import("sched_test.zig");
      _ = @import("sched_crash_test.zig");
 diff --git a/zig/src/families/deepseek_v41/sched_host.zig b/zig/src/families/deepseek_v41/sched_host.zig
-index ba3afacad..39e4bc4a7 100644
+index ba3afacad5e7bfee15607437f614ef306e90dbe3..39e4bc4a79a2c604fe4c2ba7a0479696b83e6bd4 100644
 --- a/zig/src/families/deepseek_v41/sched_host.zig
 +++ b/zig/src/families/deepseek_v41/sched_host.zig
 @@ -28,10 +28,13 @@ pub const SchedHost = struct {
@@ -572,7 +571,7 @@ index ba3afacad..39e4bc4a7 100644
          self(ctx).p.after(piece_s, decode_s);
      }
 diff --git a/zig/src/families/deepseek_v41/sessions_gpu.zig b/zig/src/families/deepseek_v41/sessions_gpu.zig
-index cabd079cd..7fd6f2389 100644
+index cabd079cdef6e9d7eb06712e896e3cc7e6f9039e..7fd6f23890e1c94b521cfc5a95071880a71eee90 100644
 --- a/zig/src/families/deepseek_v41/sessions_gpu.zig
 +++ b/zig/src/families/deepseek_v41/sessions_gpu.zig
 @@ -99,6 +99,10 @@ pub const Sessions = struct {
@@ -630,10 +629,10 @@ index cabd079cd..7fd6f2389 100644
          try s.store.settleAll();
          s.stats.spills += spills.len;
 diff --git a/zig/src/platform/environment_dsv41_rules.zig b/zig/src/platform/environment_dsv41_rules.zig
-index a748971e4..6b5f987d1 100644
+index e8730db3dc8b4993ac7fb4f3f979d7933805a957..41d4e03883e30557769510b0dbbd1c61a47217aa 100644
 --- a/zig/src/platform/environment_dsv41_rules.zig
 +++ b/zig/src/platform/environment_dsv41_rules.zig
-@@ -120,6 +120,7 @@ pub const rules = [_]Rule{
+@@ -121,6 +121,7 @@ pub const rules = [_]Rule{
      .{ .name = "TF_DSV41_BATCH_SHORT", .scope = .dsv41, .kind = .u64, .trim = " ", .forms = "a whole unsigned 64-bit token count" },
      .{ .name = "TF_DSV41_LONG_PROMPT", .scope = .dsv41, .kind = .u64, .trim = " ", .min = 1, .forms = "a whole token count of at least 1" },
      .{ .name = "TF_DSV41_PREFILL_CONCURRENT", .scope = .dsv41, .kind = .u64, .trim = " ", .forms = "a whole unsigned 64-bit prompt count" },
@@ -642,7 +641,7 @@ index a748971e4..6b5f987d1 100644
      .{ .name = "TF_DSV41_FLOOR_HARD_GIB", .scope = .dsv41, .kind = .positive_real, .trim = " ", .forms = "a finite GiB amount greater than 0" },
      .{ .name = "TF_DSV41_PF_WS_FLOOR_GIB", .scope = .dsv41, .kind = .real, .forms = "a finite GiB amount of at least 0" },
 diff --git a/zig/src/sessions/store.zig b/zig/src/sessions/store.zig
-index 40004b88e..6c0bac3a4 100644
+index 40004b88efb9d514c2ab65dd33a07255b4c28430..6c0bac3a4251a103521411bd1a42c0ab3e51750e 100644
 --- a/zig/src/sessions/store.zig
 +++ b/zig/src/sessions/store.zig
 @@ -86,6 +86,7 @@ pub const Stats = struct {
@@ -700,7 +699,7 @@ index 40004b88e..6c0bac3a4 100644
      pub fn evict(s: *Store, id: u32) !?*Job {
          const e = s.index.get(id);
 diff --git a/zig/src/sessions/store_test.zig b/zig/src/sessions/store_test.zig
-index 03d408d58..13c407608 100644
+index 03d408d58a89ae128af18924450a3f33f8aa659e..13c40760800c5776d855aae1ce39762d8db652ec 100644
 --- a/zig/src/sessions/store_test.zig
 +++ b/zig/src/sessions/store_test.zig
 @@ -331,6 +331,123 @@ test "historyOf: a RAM entry's ids come from the index, an NVMe entry's only fro

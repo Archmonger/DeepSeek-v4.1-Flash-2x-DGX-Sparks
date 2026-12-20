@@ -15,9 +15,8 @@
  zig/src/families/deepseek_v41/kernels_shapes.zig   |  10 +-
  zig/src/families/deepseek_v41/sampling_kernels.zig |   2 +-
  15 files changed, 261 insertions(+), 134 deletions(-)
-
 diff --git a/zig/kernels/cuda/deepseek_v41/router_gemv.cu b/zig/kernels/cuda/deepseek_v41/router_gemv.cu
-index 221d990e1..18a612217 100644
+index 221d990e108be265f840a3022eb5c40982e7fb2c..18a612217f229815cfa2fd18a46168100e47dd0a 100644
 --- a/zig/kernels/cuda/deepseek_v41/router_gemv.cu
 +++ b/zig/kernels/cuda/deepseek_v41/router_gemv.cu
 @@ -20,7 +20,7 @@ constexpr int EPL = 16;             // experts a lane in the selection: E <= 512
@@ -112,7 +111,7 @@ index 221d990e1..18a612217 100644
  template __global__ void dsv41_rg::narrow_kernel<10, 2>(const dsv41_rg::Args);
  template __global__ void dsv41_rg::narrow_kernel<12, 2>(const dsv41_rg::Args);
 diff --git a/zig/kernels/cuda/deepseek_v41/router_narrow.cuh b/zig/kernels/cuda/deepseek_v41/router_narrow.cuh
-index 2b38f41ed..c55c6cf8e 100644
+index 2b38f41edb09369d0ab0b7d476eec1d3588c4383..c55c6cf8e48ee5e914b65ab0e5d5cbd6a5aaf2f7 100644
 --- a/zig/kernels/cuda/deepseek_v41/router_narrow.cuh
 +++ b/zig/kernels/cuda/deepseek_v41/router_narrow.cuh
 @@ -1,4 +1,4 @@
@@ -286,7 +285,7 @@ index 2b38f41ed..c55c6cf8e 100644
 +    (void)bias_warm;
  }
 diff --git a/zig/kernels/cuda/deepseek_v41/sampling.cu b/zig/kernels/cuda/deepseek_v41/sampling.cu
-index 2ca2653ba..79527fa83 100644
+index 2ca2653bae3c8b1b71c3b56cee3b06c9f11380da..79527fa83aeb2852f6f2ae8d13ff9facfa8992ab 100644
 --- a/zig/kernels/cuda/deepseek_v41/sampling.cu
 +++ b/zig/kernels/cuda/deepseek_v41/sampling.cu
 @@ -2608,7 +2608,7 @@ struct FullSlotParam {
@@ -370,7 +369,7 @@ index 2ca2653ba..79527fa83 100644
              s_cum = cum;
              s_keep = keep;
 diff --git a/zig/kernels/cuda/exl3_block/x3ld_epi.cu b/zig/kernels/cuda/exl3_block/x3ld_epi.cu
-index aad6774a4..3143c392a 100644
+index aad6774a49b6a7a3edeebbfc8b07457ef8ce0814..3143c392ae373663eb337efe5fded24f7222b325 100644
 --- a/zig/kernels/cuda/exl3_block/x3ld_epi.cu
 +++ b/zig/kernels/cuda/exl3_block/x3ld_epi.cu
 @@ -14,6 +14,36 @@ using tf_exl3_experts::fwht128;
@@ -503,7 +502,7 @@ index aad6774a4..3143c392a 100644
                      }
                  }
 diff --git a/zig/src/cuda/exl3_block_exl3.zig b/zig/src/cuda/exl3_block_exl3.zig
-index 9fb63a2b3..d651e96c6 100644
+index 9fb63a2b3186c18ee3a0dc2f69653add382adf40..d651e96c6f16d7c4321b0d8cdf5533712bf55c71 100644
 --- a/zig/src/cuda/exl3_block_exl3.zig
 +++ b/zig/src/cuda/exl3_block_exl3.zig
 @@ -344,7 +344,11 @@ pub const Ops = struct {
@@ -520,7 +519,7 @@ index 9fb63a2b3..d651e96c6 100644
  
      /// x3pf (expert_prefill.grouped): the same Z, MTL member tiles a program.
 diff --git a/zig/src/families/deepseek_v41/block_moe.zig b/zig/src/families/deepseek_v41/block_moe.zig
-index dbf495c1d..138f4967b 100644
+index aca6cb8fdd674f0f50cc31e7120f9f92915e69f5..a379114501bbafd7f5f0e430cee66a0e3dfd1901 100644
 --- a/zig/src/families/deepseek_v41/block_moe.zig
 +++ b/zig/src/families/deepseek_v41/block_moe.zig
 @@ -300,11 +300,12 @@ pub fn moe(e: *E, L: u32) !void {
@@ -541,10 +540,10 @@ index dbf495c1d..138f4967b 100644
          return;
      }
 diff --git a/zig/src/families/deepseek_v41/block_prefetch.zig b/zig/src/families/deepseek_v41/block_prefetch.zig
-index cf264c306..49678660e 100644
+index 5a550488adc31f0f56fa2b7797b335823da66ce3..aac694fcf635952990340f3d04d80206bc6afe86 100644
 --- a/zig/src/families/deepseek_v41/block_prefetch.zig
 +++ b/zig/src/families/deepseek_v41/block_prefetch.zig
-@@ -44,8 +44,10 @@ pub fn l2pfSources(e: *Emitter, L: u32, site: L2Site) ![]const L2Src {
+@@ -55,8 +55,10 @@ pub fn l2pfSources(e: *Emitter, L: u32, site: L2Site) ![]const L2Src {
              const k2: u64 = try e.w.k2(sh);
              const shared: u64 = @as(u64, @intCast(@divExact(D, 16) * @divExact(I, 16))) * 8 * k2 * 2;
              const gate_bytes: u64 = @as(u64, ex.count) * @as(u64, @intCast(D)) * 2;
@@ -556,7 +555,7 @@ index cf264c306..49678660e 100644
              const kt: u64 = @intCast(@divExact(D, 16));
              const f_budget = e.o.siteBudget(.f);
 diff --git a/zig/src/families/deepseek_v41/block_wide.zig b/zig/src/families/deepseek_v41/block_wide.zig
-index 8ba703c75..30f40d7b8 100644
+index 8ba703c75b3e1f417205d27a4bdaa4aaac44af07..30f40d7b8225bb1762760d370263abd238c660b2 100644
 --- a/zig/src/families/deepseek_v41/block_wide.zig
 +++ b/zig/src/families/deepseek_v41/block_wide.zig
 @@ -154,16 +154,28 @@ pub fn decode(e: *E, layer: ?u32, which: []const u8, mode: anytype, in_place: bo
@@ -596,7 +595,7 @@ index 8ba703c75..30f40d7b8 100644
      try std.testing.expectEqual([3]i64{ 10, 2, 0 }, routerCfg(10));
      try std.testing.expectEqual([3]i64{ 12, 2, 0 }, routerCfg(11));
 diff --git a/zig/src/families/deepseek_v41/catalog_geometry.zig b/zig/src/families/deepseek_v41/catalog_geometry.zig
-index d6f0de84f..657b9a379 100644
+index d6f0de84f5e9e29795f709759404583e551a66ca..657b9a37959ba70f5d4cc5930761eda73017c468 100644
 --- a/zig/src/families/deepseek_v41/catalog_geometry.zig
 +++ b/zig/src/families/deepseek_v41/catalog_geometry.zig
 @@ -23,7 +23,7 @@ pub fn operators(f: dk.ops.Functions) void {
@@ -609,7 +608,7 @@ index d6f0de84f..657b9a379 100644
          note(value, o.pfd.threads(i), o.pfd.smem(i, o.pfd.k2s[ki]), 1);
      };
 diff --git a/zig/src/families/deepseek_v41/dspark_rows.zig b/zig/src/families/deepseek_v41/dspark_rows.zig
-index e2ef4d148..d43487cca 100644
+index e2ef4d148a586b31bb52bc852251521cb555db18..d43487cca8c0fd17720627612a29ff3cc6a4897d 100644
 --- a/zig/src/families/deepseek_v41/dspark_rows.zig
 +++ b/zig/src/families/deepseek_v41/dspark_rows.zig
 @@ -189,7 +189,7 @@ pub fn proposeOf(msg: []const i64, valid: []const u64, out: []Member) ![]Member
@@ -646,7 +645,7 @@ index e2ef4d148..d43487cca 100644
      return .{ .ms = ms_out[0..k], .params = params_out[0..k], .at = at, .width = width, .emit_j = emit_j, .compact = compact };
  }
 diff --git a/zig/src/families/deepseek_v41/dspark_slots.zig b/zig/src/families/deepseek_v41/dspark_slots.zig
-index 6af005bdc..6b83b7c3e 100644
+index 6af005bdc0dd391efc524d6f3361848aaa79e33e..6b83b7c3e1bd87f9d7fa967f9061198eeac0b84e 100644
 --- a/zig/src/families/deepseek_v41/dspark_slots.zig
 +++ b/zig/src/families/deepseek_v41/dspark_slots.zig
 @@ -681,7 +681,7 @@ pub const SlotPass = struct {
@@ -659,7 +658,7 @@ index 6af005bdc..6b83b7c3e 100644
                  try x.dev.?.settle();
                  return;
 diff --git a/zig/src/families/deepseek_v41/dspark_slots_device.zig b/zig/src/families/deepseek_v41/dspark_slots_device.zig
-index 170d40610..8ccca80c9 100644
+index 170d406104a274fc0b8bf569e0fc7af8e5d7911e..8ccca80c91a70d0b5403aa02d305e5e8b4f5cc16 100644
 --- a/zig/src/families/deepseek_v41/dspark_slots_device.zig
 +++ b/zig/src/families/deepseek_v41/dspark_slots_device.zig
 @@ -33,7 +33,7 @@ fn resolveTopP(sampled: bool, top_p: f64) f64 {
@@ -706,7 +705,7 @@ index 170d40610..8ccca80c9 100644
      }
      b.full = use_full;
 diff --git a/zig/src/families/deepseek_v41/kernels_ops.zig b/zig/src/families/deepseek_v41/kernels_ops.zig
-index 73c3de5e6..4757af994 100644
+index 73c3de5e670df9eed57b5ef7a09262e968d396f6..4757af994490d1f9ad5949a62f5318a63fae0814 100644
 --- a/zig/src/families/deepseek_v41/kernels_ops.zig
 +++ b/zig/src/families/deepseek_v41/kernels_ops.zig
 @@ -34,7 +34,7 @@ pub const Functions = struct {
@@ -745,7 +744,7 @@ index 73c3de5e6..4757af994 100644
              const ni = std.mem.indexOfScalar(u32, &rg.narrow, nw).?;
              return o.go(o.f.narrow[ri][ni], .{ (E + nw - 1) / nw, (R + rt - 1) / rt, 1 }, nw * 32, 0, null, &args);
 diff --git a/zig/src/families/deepseek_v41/kernels_shapes.zig b/zig/src/families/deepseek_v41/kernels_shapes.zig
-index e2e9d7317..e15fd72c7 100644
+index e2e9d73173289619b5c81c79fe11202ed4ccab08..e15fd72c7d0262f87ca13b0fda6dcb58ec59db0a 100644
 --- a/zig/src/families/deepseek_v41/kernels_shapes.zig
 +++ b/zig/src/families/deepseek_v41/kernels_shapes.zig
 @@ -281,7 +281,7 @@ pub const rg = struct {
@@ -773,7 +772,7 @@ index e2e9d7317..e15fd72c7 100644
          if (a.group != 0 and (a.select == 0 or !is_narrow or R > rt or a.GE < 1 or a.GE > GE_MAX)) return error.Shape;
      }
 diff --git a/zig/src/families/deepseek_v41/sampling_kernels.zig b/zig/src/families/deepseek_v41/sampling_kernels.zig
-index 2cd2844c4..af2266d84 100644
+index 2cd2844c4fe6a4c9e6fc80f5ecf6998d592c59e0..af2266d846366fdee872a2494b21e10e707fa26b 100644
 --- a/zig/src/families/deepseek_v41/sampling_kernels.zig
 +++ b/zig/src/families/deepseek_v41/sampling_kernels.zig
 @@ -59,7 +59,7 @@ pub const Functions = struct {

@@ -16,13 +16,12 @@ No kernel, arithmetic, or wire-protocol change.
 ---
  zig/src/families/deepseek_v41/vision_sidecar.zig | 11 +++++++----
  1 file changed, 7 insertions(+), 4 deletions(-)
-
 diff --git a/zig/src/families/deepseek_v41/vision_sidecar.zig b/zig/src/families/deepseek_v41/vision_sidecar.zig
-index 883e294b9..f885dce94 100644
+index c355b85d7ca03ea8bd5d3d583a003db992a2cdd7..690a45a2c8d64ef9678acd2754e1fdd46bb8d7c4 100644
 --- a/zig/src/families/deepseek_v41/vision_sidecar.zig
 +++ b/zig/src/families/deepseek_v41/vision_sidecar.zig
-@@ -173,7 +173,10 @@ pub const Sidecar = struct {
-         try readExact(fd, &blob_len_buf, until, op == .ping);
+@@ -182,7 +182,10 @@ pub const Sidecar = struct {
+         try readExact(fd, &blob_len_buf, until, op);
          const blob_len = std.mem.readInt(u64, &blob_len_buf, .little);
          if (blob_len > (512 << 20) or (op != .images and blob_len != 0)) return error.VisionProtocol;
 -        const blob = try a.alloc(u8, @intCast(blob_len));
@@ -30,10 +29,10 @@ index 883e294b9..f885dce94 100644
 +        // request as PreparedImage.pixels without a second copy (the request arena holds it to the end).
 +        const words = try a.alloc(f32, @intCast((blob_len + 3) / 4));
 +        const blob = std.mem.sliceAsBytes(words)[0..@intCast(blob_len)];
-         if (blob_len > 0) try readExact(fd, blob, until, op == .ping);
+         if (blob_len > 0) try readExact(fd, blob, until, op);
  
          return .{ .hdr = hdr_bytes, .blob = blob };
-@@ -222,10 +225,10 @@ pub const Sidecar = struct {
+@@ -231,10 +234,10 @@ pub const Sidecar = struct {
          const hash: u64 = std.fmt.parseInt(u64, hash_v.int, 10) catch return error.VisionProtocol;
  
          const expected_bytes: usize = @as(usize, rows) * self.dim * 2;

@@ -64,7 +64,7 @@ Measured on 2× NVIDIA DGX Spark (dual-rail 200 GbE RoCEv2, `EXPERT_TOPP=0.85`, 
 ## Requirements
 
 - **Two DGX Sparks** (GB10, 128 GB unified memory each): ~99 GiB EXL3 weights + ~2.62 GiB FP8 KV pool per Spark (`~7.8–11.5 GiB` free RAM after load with `v1.5.2` defaults).
-- **Matched GPU clocks** on both Sparks (`nvidia-smi -lgc 0,2200`).
+- **Limit GPU clocks** on both Sparks (`nvidia-smi -lgc 0,2200`) **if your sparks crash during use** due to thermal protection. The real fix is switching to better thermal paste and adding an [external blower chassis](https://www.stlfinder.com/3dmodels?search=dgx+spark+fan) with a [high static pressure fan](https://www.amazon.com/dp/B0DJDC74BP).
 - **Direct ConnectX-7 QSFP link** with IPv4 addresses on both PCIe twin interfaces (dual-rail RoCEv2, GID 3).
 - **Key-based SSH** from head (`spark5`) to worker (`spark6`), Docker with NVIDIA Container Toolkit on both, and local NVMe storage for weights + packed Engram shards on both Sparks.
 - **Docker BuildKit** on the head for heredocs and cache mounts. Builds may contact Docker Hub to resolve `docker/dockerfile:1` even with cached layers. The builder can reuse Zig caches across patch changes and keeps them and the Zig toolchain out of the runtime image.

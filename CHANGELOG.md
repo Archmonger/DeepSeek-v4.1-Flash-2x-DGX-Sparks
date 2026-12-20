@@ -2,6 +2,10 @@
 
 ## Unreleased (fork; patches renumbered 0119–0126 after the v1.5.1 merge)
 
+- **Patches `0132`–`0133`** (upstream PRs #292, #294): `0132` backports ashhart/TensorFold#9830 — a failed lockstep session restore forgets the damaged entry by its logical (pos, key) identity (`Store.forgetDamaged`), so a rank with a diverged index no longer drops an unrelated live entry, and `Slot.ensure` advances only after page allocation succeeds (#289). `0133` widens the default request-body read allowance to 30 s + 1 s per 4 KiB declared (still capped at 600 s and 32 MiB), so slow remote uploads are not refused with `incomplete request body`. `0132`'s `store.zig` hunk was re-anchored for this fork's `0115` checkpoint code.
+
+- **Vision** (upstream PR #291): load vision safetensors shards with `backend="pread"` in key-offset order (fallback: default open + clone) to avoid file-backed mmap H2D stalls on 64 KiB-page GB10 hosts.
+
 - **Patch `0131`**: Opt-in short-request lane reserve in the DeepSeek rounds planner (`TF_DSV41_PREFILL_PIECES=1`). `SHORT_RESERVE_LANES` (`TF_DSV41_SHORT_RESERVE_LANES`, unset/`0` = off) keeps that many lanes (clamped below the lane count) for requests whose uncached prompt plus `max_tokens` is at most `SHORT_MAX_TOKENS` (`TF_DSV41_SHORT_MAX_TOKENS`, default `40960`). With it on, a non-short request held for lanes or KV pool pages is skipped rather than holding the queue, so short requests behind it start; non-short requests keep their order. Port of the 1017 fork's `0097`.
 
 - **Patch `0128`**: `prompt_logprobs` on `/v1/completions`: the prompt is scored in 16-row decode windows from row 0 (`draft/lanes.zig` `scorePrompt`, `logprob_gpu.zig` `rowsScored`), returning per-token logprob, rank and top-N alternatives. Scored requests bypass the session cache; image prompts are refused. Unscored requests run no extra work. Baseline SparkDash quality suite on this build: 96.6% overall (CI 95.6–97.4; qa 99.3, reason 91.5, arith 100, track 99.5, gsm8k 99.5, mmlupro 89.8).

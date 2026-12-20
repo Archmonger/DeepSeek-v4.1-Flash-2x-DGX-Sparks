@@ -20,10 +20,10 @@ CHANGELOG.md omitted):
  4 files changed, 77 insertions(+), 6 deletions(-)
 
 diff --git a/zig/src/families/deepseek_v41/sessions_gpu.zig b/zig/src/families/deepseek_v41/sessions_gpu.zig
-index ad900117dd1..5eb61c7b37e 100644
+index 7fd6f2389..6e602a16c 100644
 --- a/zig/src/families/deepseek_v41/sessions_gpu.zig
 +++ b/zig/src/families/deepseek_v41/sessions_gpu.zig
-@@ -490,10 +490,7 @@ pub const Sessions = struct {
+@@ -541,10 +541,7 @@ pub const Sessions = struct {
              s.hist[s.cur()].clearRetainingCapacity();
              s.ds_valid[s.cur()] = 0;
              // a cache miss from here: the entry out of RAM and its file deleted, on every rank alike
@@ -36,7 +36,7 @@ index ad900117dd1..5eb61c7b37e 100644
              if (!quiet) std.log.scoped(.dsv41).warn("sessions: slot {d}: the entry of {d} tokens did not come back; its prompt prefills from 0", .{ s.cur(), pos });
              return false;
 diff --git a/zig/src/sessions/pool.zig b/zig/src/sessions/pool.zig
-index 85ee2c48c89..2d43203e3c1 100644
+index 85ee2c48c..2d43203e3 100644
 --- a/zig/src/sessions/pool.zig
 +++ b/zig/src/sessions/pool.zig
 @@ -130,16 +130,19 @@ pub const Slot = struct {
@@ -97,10 +97,10 @@ index 85ee2c48c89..2d43203e3c1 100644
      var p = try Pool.init(std.testing.allocator, .{ .families = &.{}, .page = 64 }, 1024, 1, 0);
      defer p.deinit();
 diff --git a/zig/src/sessions/store.zig b/zig/src/sessions/store.zig
-index 4bec3456af7..0460c89fe69 100644
+index 6c0bac3a4..c7a442b30 100644
 --- a/zig/src/sessions/store.zig
 +++ b/zig/src/sessions/store.zig
-@@ -427,6 +427,19 @@ pub const Store = struct {
+@@ -428,6 +428,19 @@ pub const Store = struct {
          s.stats.drops += 1;
      }
  
@@ -117,11 +117,11 @@ index 4bec3456af7..0460c89fe69 100644
 +        if (s.index.get(tid).live) try s.forget(tid);
 +    }
 +
-     /// Lets go of a RAM entry: dropped when covered, parked if the tier takes it, else dropped; returns a started park.
-     pub fn evict(s: *Store, id: u32) !?*Job {
-         const e = s.index.get(id);
+     /// A rolling checkpoint (TF_DSV41_PREFILL_SAVE_ROWS): a prompt snapshot taken on a multiple of the interval.
+     pub const Checkpoint = struct { id: u32, key: Digest, pos: u64 };
+ 
 diff --git a/zig/src/sessions/store_failure_test.zig b/zig/src/sessions/store_failure_test.zig
-index 67333441382..9d4812d4633 100644
+index 673334413..9d4812d46 100644
 --- a/zig/src/sessions/store_failure_test.zig
 +++ b/zig/src/sessions/store_failure_test.zig
 @@ -281,3 +281,33 @@ test "Ownership rollback: a restore or park the tier thread cannot queue leaves

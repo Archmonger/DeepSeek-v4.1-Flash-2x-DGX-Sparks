@@ -25,16 +25,16 @@ Serve **DeepSeek-V4.1-Flash** (`EXL3 1.7.1`, `mul1` codebook, `2.92 bpw`) on two
 
 Measured on 2× NVIDIA DGX Spark (dual-rail 200 GbE RoCEv2, `EXPERT_TOPP=0.85`, DSpark drafts on, `SPARK_ATTIC=1`, `VISION=1`), all opt-in settings at their defaults. Each value is the median of 3 runs.
 
-### Decode — SparkDash Structured (`temp 0.0`, thinking off, `top_k 20`)
+### Decode — SparkDash Structured (`400 tokens`, `temp 0.0`, thinking off, `top_k 20`)
 
 | Concurrency | Aggregate (tok/s) | Per-Stream (tok/s) | TTFT |
 | --- | ---: | ---: | ---: |
-| **×1** | **210.8** | **210.8** | `163ms` |
-| **×2** | **179.8** | **128.4** | `298ms` |
-| **×3** | **216.8** | **90.9** | `474ms` |
-| **×4** | **247.1** | **78.9** | `652ms` |
+| **×1** | **149.3** | **149.3** | `164ms` |
+| **×2** | **219.8** | **114.1** | `297ms` |
+| **×3** | **231.9** | **81.8** | `456ms` |
+| **×4** | **275.0** | **74.7** | `625ms` |
 
-### Decode — SparkDash Code (`temp 1.0`, thinking on, `top_k 20`)
+### Decode — SparkDash Code (`2048 tokens`, `temp 1.0`, thinking on, `top_k 20`)
 
 | Concurrency | Aggregate (tok/s) | Per-Stream (tok/s) | TTFT |
 | --- | ---: | ---: | ---: |
@@ -43,7 +43,7 @@ Measured on 2× NVIDIA DGX Spark (dual-rail 200 GbE RoCEv2, `EXPERT_TOPP=0.85`, 
 | **×3** | **128.0** | **47.2** | `555ms` |
 | **×4** | **139.9** | **43.5** | `740ms` |
 
-### Decode — SparkDash Prose (`temp 1.0`, thinking on, `top_k 20`)
+### Decode — SparkDash Prose (`2048 tokens`, `temp 1.0`, thinking on, `top_k 20`)
 
 | Concurrency | Aggregate (tok/s) | Per-Stream (tok/s) | TTFT |
 | --- | ---: | ---: | ---: |

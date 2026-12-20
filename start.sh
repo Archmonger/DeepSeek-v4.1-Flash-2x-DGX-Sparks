@@ -101,7 +101,7 @@ vision_resolve_auto() {
 
 vision_preflight() {
   local v
-  vision_args=(-e "VISION_PRELOAD=$(( VISION_IDLE_UNLOAD_S > 0 ? 0 : 1 ))")
+  vision_args=()
   [[ "$VISION" == 1 ]] || return 0
   [[ "$VISION_ON_WORKER" =~ ^(0|1|auto)$ ]] || die "VISION_ON_WORKER must be 0, 1, or auto"
   [[ "$VISION_AUTO_MARGIN_GIB" =~ ^[0-9]+([.][0-9]+)?$ ]] || \
@@ -116,6 +116,7 @@ vision_preflight() {
     die "VISION_EMBED_CACHE_MIB must be an integer from 0 to 4096, not $VISION_EMBED_CACHE_MIB"
   [[ "$VISION_IDLE_UNLOAD_S" =~ ^(0|[1-9][0-9]{0,5})$ ]] || \
     die "VISION_IDLE_UNLOAD_S must be an integer from 0 to 999999, not $VISION_IDLE_UNLOAD_S"
+  vision_args=(-e "VISION_PRELOAD=$(( VISION_IDLE_UNLOAD_S > 0 ? 0 : 1 ))")
   [[ "$VISION_CONTAINER" =~ ^[a-zA-Z0-9][a-zA-Z0-9_.-]*$ ]] || die "invalid VISION_CONTAINER"
   for v in VISION_PORT VISION_WAIT VISION_MAX_IMAGES VISION_MAX_ROWS; do
     [[ "${!v}" =~ ^[1-9][0-9]{0,8}$ ]] || die "$v must be a positive integer"

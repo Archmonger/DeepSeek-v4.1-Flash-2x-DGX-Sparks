@@ -1,0 +1,228 @@
+From cdc12d2d94a1770d9d525a4d3e65732b13e0357f Mon Sep 17 00:00:00 2001
+From: Mark Bakhit <16909269+Archmonger@users.noreply.github.com>
+Date: Sun, 20 Dec 2026 02:41:58 -0800
+Subject: [PATCH] dsv41: keep lanes for short requests and let them pass a
+ request waiting for pages
+
+TF_DSV41_SHORT_RESERVE_LANES (default 0, off) keeps that many lanes for
+requests whose uncached prompt plus max_tokens is at most
+TF_DSV41_SHORT_MAX_TOKENS (default 40960). With the reserve on, a
+non-short request held for lanes or KV pool pages is skipped instead of
+holding the queue, so short requests behind it start; non-short ones keep
+their order behind it. Port of the 1017 fork patch 0097 to the 1214
+round planner.
+---
+ .../deepseek_v41/env_validate_test.zig        |  2 +-
+ zig/src/families/deepseek_v41/kv/sched.zig    | 59 ++++++++++++++++++-
+ zig/src/families/deepseek_v41/sched_host.zig  |  2 +-
+ .../families/deepseek_v41/sched_verdict.zig   |  3 +-
+ .../families/deepseek_v41/serve_engine.zig    |  4 +-
+ zig/src/platform/environment_dsv41_rules.zig  |  2 +
+ 6 files changed, 67 insertions(+), 5 deletions(-)
+
+diff --git a/zig/src/families/deepseek_v41/env_validate_test.zig b/zig/src/families/deepseek_v41/env_validate_test.zig
+index 627092604..c010ae061 100644
+--- a/zig/src/families/deepseek_v41/env_validate_test.zig
++++ b/zig/src/families/deepseek_v41/env_validate_test.zig
+@@ -50,7 +50,7 @@ test "DeepSeek strict env: the shared table holds every runtime setting in its f
+         try t.expect(std.mem.startsWith(u8, r.name, "TF_DSV41_") or std.mem.eql(u8, r.name, "TF_EXPERIMENTAL") or std.mem.eql(u8, r.name, "TF_TP_KERNEL_IMAGE") or std.mem.eql(u8, r.name, "TF_SESSIONS_DISK_URING"));
+         counts[@backingInt(group(r))] += 1;
+     };
+-    try t.expectEqual([4]usize{ 131, 76, 45, 55 }, counts);
++    try t.expectEqual([4]usize{ 132, 78, 45, 55 }, counts);
+     try t.expectEqual(e.Kind.path, e.rule("TF_DSV41_LAYER_HASH").kind);
+ }
+ 
+diff --git a/zig/src/families/deepseek_v41/kv/sched.zig b/zig/src/families/deepseek_v41/kv/sched.zig
+index 784ba5118..1df4ccc6e 100644
+--- a/zig/src/families/deepseek_v41/kv/sched.zig
++++ b/zig/src/families/deepseek_v41/kv/sched.zig
+@@ -175,6 +175,9 @@ pub const Settings = struct {
+     share: f64 = 0.5, // TF_DSV41_PREFILL_SHARE
+     long_prompt: u64 = 32768, // TF_DSV41_LONG_PROMPT / TF_DSV41_PREFILL_CONCURRENT (0: no limit)
+     concurrent: u64 = 1,
++    reserve_lanes: u64 = 0, // TF_DSV41_SHORT_RESERVE_LANES: lanes only short requests may take (0: off)
++    short_max: u64 = 40960, // TF_DSV41_SHORT_MAX_TOKENS: a short request's uncached prompt plus max_tokens, at most
++    lanes: u64 = 0, // the server's lanes (set by the host; 0: no reserve)
+     session_min: u64 = 64, // shorter prompts are not snapshotted
+     save_rows: u64 = 0, // TF_DSV41_PREFILL_SAVE_ROWS: a prompt's snapshot every this many rows while it prefills (0: off)
+     sessions: bool = true, // a session store is open (prompt snapshots at the replay point)
+@@ -194,6 +197,8 @@ pub const Settings = struct {
+         if (try envFloat("TF_DSV41_PREFILL_SHARE")) |v| s.share = v;
+         if (try envInt("TF_DSV41_LONG_PROMPT")) |v| s.long_prompt = v;
+         if (try envInt("TF_DSV41_PREFILL_CONCURRENT")) |v| s.concurrent = v;
++        if (try envInt("TF_DSV41_SHORT_RESERVE_LANES")) |v| s.reserve_lanes = v;
++        if (try envInt("TF_DSV41_SHORT_MAX_TOKENS")) |v| s.short_max = v;
+         s.save_rows = try saveRowsEnv();
+         if (!(s.share > 0.0 and s.share <= 1.0) or s.long_prompt < 1) return error.BadSettings;
+         if (try envInt("TF_DSV41_INDEX_BUDGET_MIB")) |v| s.price.budget_mib = v;
+@@ -295,6 +300,7 @@ pub const Seq = struct {
+     saved: u64 = 0, // the deepest row snapshotted while it prefills (a checkpoint, TF_DSV41_PREFILL_SAVE_ROWS)
+     decoding: bool = false,
+     long: bool = false,
++    short_job: bool = false, // short at admission (TF_DSV41_SHORT_MAX_TOKENS): reserved lanes are its
+     price: ?Price = null,
+     /// its NVMe entry failed to restore: this round's plan stands, its pieces do not run, it starts over after it
+     damaged: bool = false,
+@@ -334,6 +340,7 @@ pub const Counts = struct {
+     long_waits: u64 = 0,
+     mem_waits: u64 = 0,
+     pool_waits: u64 = 0,
++    reserve_waits: u64 = 0, // non-short requests held for the short reserve
+     mem_refused: u64 = 0,
+     rows_down: u64 = 0,
+     rows_up: u64 = 0,
+@@ -356,6 +363,10 @@ pub const Counts = struct {
+ /// One admission pass's running state.
+ pub const Round = struct {
+     longs: u64 = 0,
++    /// non-short requests in the slots (the reserve's count)
++    big: u64 = 0,
++    /// a non-short request was passed over this pass: later non-short ones keep their order behind it
++    held_big: bool = false,
+     owed: i64 = 0,
+     /// entries resumed by this round's earlier admissions (never spilled for a later one)
+     used: std.ArrayList(u32) = .empty,
+@@ -412,6 +423,7 @@ pub const Planner = struct {
+     pub fn beginAdmit(p: *Planner) Round {
+         var r: Round = .{};
+         for (p.seqs.items) |x| {
++            if (!x.short_job) r.big += 1;
+             if (x.long and !x.decoding) r.longs += 1;
+             if (x.price) |pr| if (!x.decoding) {
+                 r.owed += pr.outstanding(x.done);
+@@ -426,6 +438,16 @@ pub const Planner = struct {
+         const hit = look.hit;
+         const cached: u64 = if (hit) |h| h.pos else 0;
+         const long = job.n - cached > p.s.long_prompt;
++        const short_job = p.reserving() and job.n - cached + job.max_new <= p.s.short_max;
++        if (!short_job and p.reserving()) {
++            // FIFO among non-short requests: one held this pass holds those behind it; short ones may still pass
++            if (r.held_big) return .skip;
++            if (r.big + @min(p.s.reserve_lanes, p.s.lanes - 1) >= p.s.lanes) {
++                p.counts.reserve_waits += 1;
++                r.held_big = true;
++                return .skip;
++            }
++        }
+         if (long and p.s.concurrent > 0 and r.longs >= p.s.concurrent) {
+             p.counts.long_waits += 1;
+             return .skip;
+@@ -454,6 +476,11 @@ pub const Planner = struct {
+             // running requests free pages as they end; one round's admissions spill once
+             if (pp.wait or (r.one.items.len > 0 and r.spills.items.len > 0)) {
+                 p.counts.pool_waits += 1;
++                // with a reserve, a non-short request waiting for pages lets short ones that fit go first
++                if (p.reserving() and !short_job) {
++                    r.held_big = true;
++                    return .skip;
++                }
+                 return .wait;
+             }
+             try r.spills.appendSlice(p.gpa, r.one.items);
+@@ -461,12 +488,18 @@ pub const Planner = struct {
+         }
+         if (hit) |h| try r.used.append(p.gpa, h.id);
+         r.longs += @intFromBool(long);
++        r.big += @intFromBool(!short_job);
+         if (price) |pr| r.owed += pr.total();
+         r.admitted += 1;
+-        try p.seqs.append(p.gpa, .{ .key = job.key, .n = job.n, .submitted = job.submitted, .done = cached, .cached = cached, .save_at = p.savePoint(job.n, cached), .long = long, .price = price });
++        try p.seqs.append(p.gpa, .{ .key = job.key, .n = job.n, .submitted = job.submitted, .done = cached, .cached = cached, .save_at = p.savePoint(job.n, cached), .long = long, .short_job = short_job, .price = price });
+         return .{ .admit = .{ .need = pp.need, .hit = hit, .miss = look.miss } };
+     }
+ 
++    /// Whether lanes are reserved for short requests (TF_DSV41_SHORT_RESERVE_LANES, clamped below the lanes).
++    fn reserving(p: *const Planner) bool {
++        return p.s.reserve_lanes > 0 and p.s.lanes > 1;
++    }
++
+     fn savePoint(p: *const Planner, n: u64, cached: u64) ?u64 {
+         if (!p.s.sessions) return null;
+         const s = snapshotPoint(n);
+@@ -840,3 +873,27 @@ test "oldest reservation respects mark cuts, save points and decode fairness" {
+     try p.plan(null, &out, &finals);
+     try std.testing.expectEqualSlices(Piece, &.{.{ .key = 2, .start = 848, .end = 1360, .save = false }}, out.items);
+ }
++
++test "short reserve: non-short requests leave the reserved lanes to short ones, in their order" {
++    const gpa = std.testing.allocator;
++    var p = Planner.init(gpa, .{ .lanes = 4, .reserve_lanes = 1, .short_max = 1000 });
++    defer p.deinit();
++    var r = p.beginAdmit();
++    defer r.deinit(gpa);
++    for (0..3) |i| try std.testing.expect((try p.admit(&r, .{ .key = i, .n = 5000, .max_new = 100, .submitted = 0 }, null, 0, null)) == .admit);
++    // the fourth non-short request is held for the reserve; one behind it keeps its order
++    try std.testing.expect((try p.admit(&r, .{ .key = 3, .n = 5000, .max_new = 100, .submitted = 0 }, null, 0, null)) == .skip);
++    try std.testing.expect((try p.admit(&r, .{ .key = 4, .n = 10, .max_new = 5000, .submitted = 0 }, null, 0, null)) == .skip);
++    try std.testing.expect((try p.admit(&r, .{ .key = 5, .n = 200, .max_new = 100, .submitted = 0 }, null, 0, null)) == .admit);
++    try std.testing.expectEqual(@as(u64, 1), p.counts.reserve_waits);
++}
++
++test "short reserve off: every request is non-short and nothing is held" {
++    const gpa = std.testing.allocator;
++    var p = Planner.init(gpa, .{ .lanes = 4 });
++    defer p.deinit();
++    var r = p.beginAdmit();
++    defer r.deinit(gpa);
++    for (0..4) |i| try std.testing.expect((try p.admit(&r, .{ .key = i, .n = 5000, .max_new = 100, .submitted = 0 }, null, 0, null)) == .admit);
++    try std.testing.expect(!p.find(0).?.short_job);
++}
+diff --git a/zig/src/families/deepseek_v41/sched_host.zig b/zig/src/families/deepseek_v41/sched_host.zig
+index 14e7d235b..c7767cd06 100644
+--- a/zig/src/families/deepseek_v41/sched_host.zig
++++ b/zig/src/families/deepseek_v41/sched_host.zig
+@@ -66,7 +66,7 @@ pub const SchedHost = struct {
+ 
+     pub fn describe(h: *const SchedHost, buf: []u8) []const u8 {
+         const s = h.p.s;
+-        return std.fmt.bufPrint(buf, "prompts in pieces of {d} rows between decode rounds (short {d}, share {d}, long > {d} tokens {d} at a time{s})", .{ s.rows, s.short, s.share, s.long_prompt, s.concurrent, if (s.floor != null) ", memory floor and adaptive rows" else "" }) catch "prompts in pieces";
++        return std.fmt.bufPrint(buf, "prompts in pieces of {d} rows between decode rounds (short {d}, share {d}, long > {d} tokens {d} at a time, {d} lanes kept for short requests{s})", .{ s.rows, s.short, s.share, s.long_prompt, s.concurrent, if (s.lanes > 1) @min(s.reserve_lanes, s.lanes - 1) else 0, if (s.floor != null) ", memory floor and adaptive rows" else "" }) catch "prompts in pieces";
+     }
+ 
+     fn self(ctx: *anyopaque) *SchedHost {
+diff --git a/zig/src/families/deepseek_v41/sched_verdict.zig b/zig/src/families/deepseek_v41/sched_verdict.zig
+index 845e3c75e..0e26c3667 100644
+--- a/zig/src/families/deepseek_v41/sched_verdict.zig
++++ b/zig/src/families/deepseek_v41/sched_verdict.zig
+@@ -9,7 +9,8 @@ pub fn held(v: sched.Verdict, before: sched.Counts, after: sched.Counts, said: s
+         .admit => .admit, // sched_host records the admission first
+         // the planner's own counters say which hold it met: the KV pool's pages or the memory floor
+         .wait => .{ .wait = if (after.pool_waits > before.pool_waits) .kv_pool else .memory_floor },
+-        .skip => .{ .skip = .prefill_concurrent }, // its one skip: a long prompt past the concurrent bound
++        // a long prompt past the concurrent bound; with the short reserve, a non-short request held for pages or lanes
++        .skip => .{ .skip = if (after.pool_waits > before.pool_waits) .kv_pool else .prefill_concurrent },
+         .refuse => |r| blk: {
+             words.* = switch (r) {
+                 .too_large => "the request needs more KV pool pages than the pool has",
+diff --git a/zig/src/families/deepseek_v41/serve_engine.zig b/zig/src/families/deepseek_v41/serve_engine.zig
+index d2171ef8d..0736b503a 100644
+--- a/zig/src/families/deepseek_v41/serve_engine.zig
++++ b/zig/src/families/deepseek_v41/serve_engine.zig
+@@ -205,7 +205,9 @@ pub const Served = struct {
+                 if (!quiet) std.log.warn("TF_DSV41_PREFILL_PIECES=1 needs TF_DSV41_OWN_PREFILL=1 and TF_DSV41_PROMPT_TAIL=verify (the served shape); prompts run whole", .{});
+             } else {
+                 const sh = try gpa.create(sched_host.SchedHost);
+-                sh.* = sched_host.SchedHost.init(gpa, io, &m.gt, try sched_host.SchedHost.settings(&m.gt));
++                var ss = try sched_host.SchedHost.settings(&m.gt);
++                ss.lanes = m.slots; // TF_DSV41_SHORT_RESERVE_LANES counts against them
++                sh.* = sched_host.SchedHost.init(gpa, io, &m.gt, ss);
+                 s.sched = sh;
+                 s.host.rounds = sh.rounds();
+                 m.gt.defer_release = true;
+diff --git a/zig/src/platform/environment_dsv41_rules.zig b/zig/src/platform/environment_dsv41_rules.zig
+index e4783ca73..c1feb047e 100644
+--- a/zig/src/platform/environment_dsv41_rules.zig
++++ b/zig/src/platform/environment_dsv41_rules.zig
+@@ -125,6 +125,8 @@ pub const rules = [_]Rule{
+     .{ .name = "TF_DSV41_BATCH_SHORT", .scope = .dsv41, .kind = .u64, .trim = " ", .forms = "a whole unsigned 64-bit token count" },
+     .{ .name = "TF_DSV41_LONG_PROMPT", .scope = .dsv41, .kind = .u64, .trim = " ", .min = 1, .forms = "a whole token count of at least 1" },
+     .{ .name = "TF_DSV41_PREFILL_CONCURRENT", .scope = .dsv41, .kind = .u64, .trim = " ", .forms = "a whole unsigned 64-bit prompt count" },
++    .{ .name = "TF_DSV41_SHORT_RESERVE_LANES", .scope = .dsv41, .kind = .u64, .trim = " ", .forms = "a whole unsigned 64-bit lane count" },
++    .{ .name = "TF_DSV41_SHORT_MAX_TOKENS", .scope = .dsv41, .kind = .u64, .trim = " ", .forms = "a whole unsigned 64-bit token count" },
+     .{ .name = "TF_DSV41_PREFILL_SAVE_ROWS", .scope = .dsv41, .kind = .u64, .trim = " ", .forms = "0 or a multiple of 16 of at least 64 (a prefilling prompt's snapshot every this many rows, the last one kept; unset: 0, off)" },
+     .{ .name = "TF_DSV41_PREFILL_ADAPT_MIN", .scope = .dsv41, .kind = .u64, .trim = " ", .min = 16, .forms = "a whole row count of at least 16" },
+     .{ .name = "TF_DSV41_FLOOR_HARD_GIB", .scope = .dsv41, .kind = .positive_real, .trim = " ", .forms = "a finite GiB amount greater than 0" },
+-- 
+2.43.0
+

@@ -22,6 +22,8 @@ esac
 
 DRY=0; [[ "${DRY_RUN:-0}" == 1 ]] && DRY=1
 [[ "$VISION" =~ ^[01]$ ]] || die "VISION must be 0 or 1"
+[[ "$ENGINE_MALLOC_TUNING" =~ ^[01]$ ]] || die "ENGINE_MALLOC_TUNING must be 0 or 1"
+[[ "$ENGINE_NCCL_TRIM" =~ ^[01]$ ]] || die "ENGINE_NCCL_TRIM must be 0 or 1"
 [[ "$VISION_CONTAINER" != "$CONTAINER_NAME" ]] || die "VISION_CONTAINER must differ from CONTAINER_NAME"
 
 running_here()   { [[ "$(docker inspect -f '{{.State.Running}}' "$CONTAINER_NAME" 2>/dev/null)" == true ]]; }
@@ -99,7 +101,7 @@ vision_resolve_auto() {
 
 vision_preflight() {
   local v
-  vision_args=(-e VISION_PRELOAD=1)
+  vision_args=()
   [[ "$VISION" == 1 ]] || return 0
   [[ "$VISION_ON_WORKER" =~ ^(0|1|auto)$ ]] || die "VISION_ON_WORKER must be 0, 1, or auto"
   [[ "$VISION_AUTO_MARGIN_GIB" =~ ^[0-9]+([.][0-9]+)?$ ]] || \
@@ -114,6 +116,7 @@ vision_preflight() {
     die "VISION_EMBED_CACHE_MIB must be an integer from 0 to 4096, not $VISION_EMBED_CACHE_MIB"
   [[ "$VISION_IDLE_UNLOAD_S" =~ ^(0|[1-9][0-9]{0,5})$ ]] || \
     die "VISION_IDLE_UNLOAD_S must be an integer from 0 to 999999, not $VISION_IDLE_UNLOAD_S"
+  vision_args=(-e "VISION_PRELOAD=$(( VISION_IDLE_UNLOAD_S > 0 ? 0 : 1 ))")
   [[ "$VISION_CONTAINER" =~ ^[a-zA-Z0-9][a-zA-Z0-9_.-]*$ ]] || die "invalid VISION_CONTAINER"
   for v in VISION_PORT VISION_WAIT VISION_MAX_IMAGES VISION_MAX_ROWS; do
     [[ "${!v}" =~ ^[1-9][0-9]{0,8}$ ]] || die "$v must be a positive integer"
@@ -192,7 +195,7 @@ start_vision() {
   fi
   if [[ "${VISION_ON_WORKER:-0}" == 1 ]]; then
     if (( DRY )); then
-      log "[dry-run] vision sidecar $VISION_CONTAINER on $(worker_host 1) ($VISION_BIND:$VISION_PORT, max_images=$VISION_MAX_IMAGES, max_rows=$VISION_MAX_ROWS, warmup=$VISION_WARMUP, cache_mib=$VISION_EMBED_CACHE_MIB, idle_unload_s=$VISION_IDLE_UNLOAD_S)"
+      log "[dry-run] vision sidecar $VISION_CONTAINER on $(worker_host 1) ($VISION_BIND:$VISION_PORT, max_images=$VISION_MAX_IMAGES, max_rows=$VISION_MAX_ROWS, preload=$(( VISION_IDLE_UNLOAD_S > 0 ? 0 : 1 )), warmup=$VISION_WARMUP, cache_mib=$VISION_EMBED_CACHE_MIB, idle_unload_s=$VISION_IDLE_UNLOAD_S)"
     else
       # Stage files on the worker BEFORE stopping any live sidecar so transfer failures keep it up.
       worker 1 'test -n "$HOME" && rm -rf "$HOME/.cache/dsv41-tensorfold/vision.staging" && mkdir -p "$HOME/.cache/dsv41-tensorfold/vision.staging"' \
@@ -203,7 +206,7 @@ start_vision() {
         || die "could not activate staged vision files on $(worker_host 1)"
       [[ "$MODE" == vision ]] || docker rm -f "$VISION_CONTAINER" >/dev/null 2>&1 || true
       worker 1 "docker rm -f $(printf '%q' "$VISION_CONTAINER") >/dev/null 2>&1; true"
-      log "Vision sidecar: $VISION_CONTAINER on $(worker_host 1) ($VISION_BIND:$VISION_PORT, up to $VISION_MAX_IMAGES images/frames, $VISION_MAX_ROWS max rows, warmup=$VISION_WARMUP, cache_mib=$VISION_EMBED_CACHE_MIB, idle_unload_s=$VISION_IDLE_UNLOAD_S)"
+      log "Vision sidecar: $VISION_CONTAINER on $(worker_host 1) ($VISION_BIND:$VISION_PORT, up to $VISION_MAX_IMAGES images/frames, $VISION_MAX_ROWS max rows, preload=$(( VISION_IDLE_UNLOAD_S > 0 ? 0 : 1 )), warmup=$VISION_WARMUP, cache_mib=$VISION_EMBED_CACHE_MIB, idle_unload_s=$VISION_IDLE_UNLOAD_S)"
       local wcmd
       wcmd='test -n "$HOME" && '
       wcmd+="docker run -d --name $(printf '%q' "$VISION_CONTAINER") --init --gpus all --network host --memory=6g"
@@ -219,11 +222,11 @@ start_vision() {
     fi
   else
     if (( DRY )); then
-      log "[dry-run] vision sidecar $VISION_CONTAINER on $VISION_BIND:$VISION_PORT (max_images=$VISION_MAX_IMAGES, max_rows=$VISION_MAX_ROWS, warmup=$VISION_WARMUP, cache_mib=$VISION_EMBED_CACHE_MIB, idle_unload_s=$VISION_IDLE_UNLOAD_S)"
+      log "[dry-run] vision sidecar $VISION_CONTAINER on $VISION_BIND:$VISION_PORT (max_images=$VISION_MAX_IMAGES, max_rows=$VISION_MAX_ROWS, preload=$(( VISION_IDLE_UNLOAD_S > 0 ? 0 : 1 )), warmup=$VISION_WARMUP, cache_mib=$VISION_EMBED_CACHE_MIB, idle_unload_s=$VISION_IDLE_UNLOAD_S)"
     else
       docker rm -f "$VISION_CONTAINER" >/dev/null 2>&1 || true
       [[ "$MODE" == vision ]] || worker 1 "docker rm -f $(printf '%q' "$VISION_CONTAINER") >/dev/null 2>&1; true" 2>/dev/null || true
-      log "Vision sidecar: $VISION_CONTAINER on $VISION_BIND:$VISION_PORT (up to $VISION_MAX_IMAGES images/frames, $VISION_MAX_ROWS max rows, warmup=$VISION_WARMUP, cache_mib=$VISION_EMBED_CACHE_MIB, idle_unload_s=$VISION_IDLE_UNLOAD_S)"
+      log "Vision sidecar: $VISION_CONTAINER on $VISION_BIND:$VISION_PORT (up to $VISION_MAX_IMAGES images/frames, $VISION_MAX_ROWS max rows, preload=$(( VISION_IDLE_UNLOAD_S > 0 ? 0 : 1 )), warmup=$VISION_WARMUP, cache_mib=$VISION_EMBED_CACHE_MIB, idle_unload_s=$VISION_IDLE_UNLOAD_S)"
       docker run -d --name "$VISION_CONTAINER" --init --gpus all --network host --memory=6g \
         "${vision_args[@]}" \
         -v "$MODEL_DIR:/model:ro" \

@@ -1,4 +1,4 @@
-From 87c08638c217ccce4c2838d85857eb72af7ee623 Mon Sep 17 00:00:00 2001
+From cdc12d2d94a1770d9d525a4d3e65732b13e0357f Mon Sep 17 00:00:00 2001
 From: Mark Bakhit <16909269+Archmonger@users.noreply.github.com>
 Date: Sun, 20 Dec 2026 02:41:58 -0800
 Subject: [PATCH] dsv41: keep lanes for short requests and let them pass a
@@ -12,12 +12,27 @@ holding the queue, so short requests behind it start; non-short ones keep
 their order behind it. Port of the 1017 fork patch 0097 to the 1214
 round planner.
 ---
+ .../deepseek_v41/env_validate_test.zig        |  2 +-
  zig/src/families/deepseek_v41/kv/sched.zig    | 59 ++++++++++++++++++-
  zig/src/families/deepseek_v41/sched_host.zig  |  2 +-
  .../families/deepseek_v41/sched_verdict.zig   |  3 +-
  .../families/deepseek_v41/serve_engine.zig    |  4 +-
- 4 files changed, 64 insertions(+), 4 deletions(-)
+ zig/src/platform/environment_dsv41_rules.zig  |  2 +
+ 6 files changed, 67 insertions(+), 5 deletions(-)
 
+diff --git a/zig/src/families/deepseek_v41/env_validate_test.zig b/zig/src/families/deepseek_v41/env_validate_test.zig
+index 627092604..c010ae061 100644
+--- a/zig/src/families/deepseek_v41/env_validate_test.zig
++++ b/zig/src/families/deepseek_v41/env_validate_test.zig
+@@ -50,7 +50,7 @@ test "DeepSeek strict env: the shared table holds every runtime setting in its f
+         try t.expect(std.mem.startsWith(u8, r.name, "TF_DSV41_") or std.mem.eql(u8, r.name, "TF_EXPERIMENTAL") or std.mem.eql(u8, r.name, "TF_TP_KERNEL_IMAGE") or std.mem.eql(u8, r.name, "TF_SESSIONS_DISK_URING"));
+         counts[@backingInt(group(r))] += 1;
+     };
+-    try t.expectEqual([4]usize{ 131, 76, 45, 55 }, counts);
++    try t.expectEqual([4]usize{ 132, 78, 45, 55 }, counts);
+     try t.expectEqual(e.Kind.path, e.rule("TF_DSV41_LAYER_HASH").kind);
+ }
+ 
 diff --git a/zig/src/families/deepseek_v41/kv/sched.zig b/zig/src/families/deepseek_v41/kv/sched.zig
 index 784ba5118..1df4ccc6e 100644
 --- a/zig/src/families/deepseek_v41/kv/sched.zig
@@ -195,6 +210,19 @@ index d2171ef8d..0736b503a 100644
                  s.sched = sh;
                  s.host.rounds = sh.rounds();
                  m.gt.defer_release = true;
+diff --git a/zig/src/platform/environment_dsv41_rules.zig b/zig/src/platform/environment_dsv41_rules.zig
+index e4783ca73..c1feb047e 100644
+--- a/zig/src/platform/environment_dsv41_rules.zig
++++ b/zig/src/platform/environment_dsv41_rules.zig
+@@ -125,6 +125,8 @@ pub const rules = [_]Rule{
+     .{ .name = "TF_DSV41_BATCH_SHORT", .scope = .dsv41, .kind = .u64, .trim = " ", .forms = "a whole unsigned 64-bit token count" },
+     .{ .name = "TF_DSV41_LONG_PROMPT", .scope = .dsv41, .kind = .u64, .trim = " ", .min = 1, .forms = "a whole token count of at least 1" },
+     .{ .name = "TF_DSV41_PREFILL_CONCURRENT", .scope = .dsv41, .kind = .u64, .trim = " ", .forms = "a whole unsigned 64-bit prompt count" },
++    .{ .name = "TF_DSV41_SHORT_RESERVE_LANES", .scope = .dsv41, .kind = .u64, .trim = " ", .forms = "a whole unsigned 64-bit lane count" },
++    .{ .name = "TF_DSV41_SHORT_MAX_TOKENS", .scope = .dsv41, .kind = .u64, .trim = " ", .forms = "a whole unsigned 64-bit token count" },
+     .{ .name = "TF_DSV41_PREFILL_SAVE_ROWS", .scope = .dsv41, .kind = .u64, .trim = " ", .forms = "0 or a multiple of 16 of at least 64 (a prefilling prompt's snapshot every this many rows, the last one kept; unset: 0, off)" },
+     .{ .name = "TF_DSV41_PREFILL_ADAPT_MIN", .scope = .dsv41, .kind = .u64, .trim = " ", .min = 16, .forms = "a whole row count of at least 16" },
+     .{ .name = "TF_DSV41_FLOOR_HARD_GIB", .scope = .dsv41, .kind = .positive_real, .trim = " ", .forms = "a finite GiB amount greater than 0" },
 -- 
 2.43.0
 

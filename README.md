@@ -15,7 +15,7 @@ Serve **DeepSeek-V4.1-Flash** (`EXL3 1.7.1`, `mul1` codebook, `2.92 bpw`) on two
 
 - **API:** OpenAI-compatible & Anthropic Messages at `http://<head>:8888/v1` (thinking on/off, tool calling, OpenAI `prediction` copy-drafting, 1214 `tokenize_prompt` control-token boundaries, **vision up to 50 images + video (`video_url`)**, DSpark speculative decoding).
 - **Engine:** Upstream [ashhart/TensorFold](https://github.com/ashhart/TensorFold) (`83b5b7f1`, Zig 0.17.0, `sm_121`) + 130 CUDA/Zig patches (`zig/patches-upstream/0001`–`0130`; `0127`–`0128` add `logprobs`/`prompt_logprobs`; `0129`–`0130` are upstream PRs #287 and #285; `0119`–`0126` are this fork's merges of upstream PRs #257, #262, #263, #267, #274 and #278, rebased onto v1.5.1), TP=2 (one rank per Spark) + GPU vision/video sidecar (`dsv41-vision` on rank 0).
-- **Total KV Cache:** **1,572,864 tokens (1.5M) shared FP8 MLA KV pool** (`fp8_bf16`, split `KV_SPLIT=1`: `1,060 B/token`, `1.55 GiB/rank`; replicated `KV_SPLIT=0`: `1,790 B/token`, `2.62 GiB/rank`) with **1,048,576 tokens (1M) native max context per stream** across up to **4 concurrent streams** (`PARALLEL=4`), leaving **`~7.8–11.5 GiB` free RAM per Spark after load** (including GPU vision sidecar, with `v1.5.2` memory reclaim defaults).
+- **Total KV Cache:** **1,572,864 tokens (1.5M) shared FP8 MLA KV pool** (`fp8_bf16`, replicated `KV_SPLIT=0` (default): `1,790 B/token`, `2.62 GiB/rank`; split `KV_SPLIT=1`: `1,060 B/token`, `1.55 GiB/rank`) with **1,048,576 tokens (1M) native max context per stream** across up to **4 concurrent streams** (`PARALLEL=4`), leaving **`~7.8–11.5 GiB` free RAM per Spark after load** (including GPU vision sidecar, with `v1.5.2` memory reclaim defaults).
 - **Versions:** `main` / tag `v1214` serves **DeepSeek-V4.1-Flash-1214** (`mul1` EXL3); for the older **1017** checkpoint (`mcg` EXL3), use `git checkout v1017` (or branch `1017`).
 - **One command:** `./start.sh` prepares and starts both ranks; `./stop.sh` stops both cleanly.
 
@@ -183,10 +183,10 @@ Settings load in order: environment → `scripts/local.sh` → `.env` → defaul
 | Setting | Default | Description |
 | --- | --- | --- |
 | `CONTEXT` | `1048576` | Max context window per stream (**native 1M**; independent of `POOL_TOKENS` — lowering `CONTEXT` alone does not free KV pool RAM) |
-| `POOL_TOKENS` | `1572864` | **Total shared FP8 MLA KV pool (1.5M tokens**, `1.55 GiB/rank` with `KV_SPLIT=1`, `2.62 GiB/rank` with `KV_SPLIT=0`); lower this explicitly (e.g. `1048576` or `786432`) to reclaim KV memory |
+| `POOL_TOKENS` | `1572864` | **Total shared FP8 MLA KV pool (1.5M tokens**, `2.62 GiB/rank` with the default `KV_SPLIT=0`, `1.55 GiB/rank` with `KV_SPLIT=1`); lower this explicitly (e.g. `1048576` or `786432`) to reclaim KV memory |
 | `PARALLEL` | `4` | Concurrent streams sharing the 1.5M KV pool |
 | `MAX_TOKENS` | `262144` | Largest `max_tokens` a request may ask for (`--max-tokens`) |
-| `KV_SPLIT` | `1` | `1` splits the compressed MLA KV across ranks (`1,060` vs `1,790 B/token`, about `1.1 GiB/rank` less for the 1.5M pool); `0` replicates it, skipping 8 KV exchanges per round for a few percent more decode speed |
+| `KV_SPLIT` | `0` | `0` replicates the compressed MLA KV on both ranks. `1` splits it across ranks (`1,060` vs `1,790 B/token`, about `1.1 GiB/rank` less for the 1.5M pool) at a speed cost measured on this pair: prefill unchanged, decode about `0.5–2%` lower at C1 and `1–5%` lower at C4, and C4 decode during a 64K prefill `5–8%` lower (`148–155` vs `161–164 tok/s`) |
 | `SHORT_RESERVE_LANES` | unset (`0`) | Lanes kept for short requests (`0131`): a long request waiting for lanes or KV pool pages lets short ones behind it start (`0` = FIFO) |
 | `SHORT_MAX_TOKENS` | unset (`40960`) | Largest uncached prompt + `max_tokens` that counts as short for `SHORT_RESERVE_LANES` |
 | `PREFILL_OLDEST_PCT` | unset (`0`) | Optional minimum share (`0`–`100`) of an eligible prefill round kept for the oldest admitted prompt (try `25` if long prompts starve behind repeated short ones; larger values can delay short prompts; see [#238](https://github.com/MiaAI-Lab/DeepSeek-V4.1-Flash-1214-2x-DGX-Sparks/issues/238)) |

@@ -2,6 +2,8 @@
 
 ## Unreleased (fork; patches renumbered 0119–0126 after the v1.5.1 merge)
 
+- **Upstream PRs `#298`, `#299`, `#301`** (weekly sync 2026-12-21): `#298` forwards plain `NCCL_MAX_NCHANNELS`/`NCCL_BUFFSIZE`/`NCCL_PROTO` overrides from `scripts/local.sh` to both ranks (@matrixfede); `#299` adds the many-agents `PARALLEL=6` profile with measurements to the README (@hackenschere); `#301` adds the opt-in `tools/dsml_guard.py` Chat Completions raw-DSML reply guard, its offline tests and a troubleshooting note (@jensenloke). Also updates `scripts/test_vision_malloc.py` for the fork's `VISION_WARMUP=1` default.
+
 - **Patches `0132`–`0133`** (upstream PRs #292, #294): `0132` backports ashhart/TensorFold#9830 — a failed lockstep session restore forgets the damaged entry by its logical (pos, key) identity (`Store.forgetDamaged`), so a rank with a diverged index no longer drops an unrelated live entry, and `Slot.ensure` advances only after page allocation succeeds (#289). `0133` widens the default request-body read allowance to 30 s + 1 s per 4 KiB declared (still capped at 600 s and 32 MiB), so slow remote uploads are not refused with `incomplete request body`. `0132`'s `store.zig` hunk was re-anchored for this fork's `0115` checkpoint code.
 
 - **Vision** (upstream PR #291): load vision safetensors shards with `backend="pread"` in key-offset order (fallback: default open + clone) to avoid file-backed mmap H2D stalls on 64 KiB-page GB10 hosts.

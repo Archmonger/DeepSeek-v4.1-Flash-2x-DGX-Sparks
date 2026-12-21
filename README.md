@@ -300,6 +300,15 @@ If your pair primarily serves a single interactive chat or coding agent stream (
 - With `PREFILL_PIECES=0`, replay prefill checks for cancellation every 4K rows in this profile (8K with `PF_TBO=1`). A disconnect does not interrupt a running GPU operation or create a new cache checkpoint. Keep `PREFILL_PIECES=1` to let other streams decode during long prompts.
 - Author-reported results on 2× DGX Spark (`v1.4.2` + `#236` FP8 scratch fix, driver `595.112.07`, `1.5M` pool, `VISION=1`, passing author's math/code/parallel-tool/`103K` 3-needle gate): `3,010–3,182 tok/s` `50.5K` cold prefill, `3,039 tok/s` `103K` cold prefill, `71.6 tok/s` greedy prose (`T=0`), `82.4 tok/s` sampled prose (`T=1`), `120.5 tok/s` fresh code, `189.6 tok/s` history edit, and `216.8 tok/s` OpenAI `prediction` copy-edit.
 
+### Many-Agents (`C=6`) Profile
+
+If 5–6 clients work at once (for example coding agents with subagents), set `PARALLEL=6` in `scripts/local.sh` and run `./scripts/prepare.sh` once: the AOT kernels differ for 6 slots (about 18 minutes on a pair whose image, weights and Engram are already in place). With 4 or fewer clients keep `PARALLEL=4`.
+
+- Measured on `v1.5.2` (`f8a3630`), 2× DGX Spark, `DERISKED=1`, recipe defaults except `VISION=0`, with 6 clients (each a multi-turn chat starting at 16K–96K tokens of context, 12 turns with ~600-word answers at `T=1.0`, plus two cold 21K-token prompts arriving during the run).
+- Same total output with both settings (`~51–56 tok/s`).
+- 95th-percentile time to first token `9.1–9.9 s` instead of `17.2–18.3 s`; worst `11.8 s` instead of `19.7 s`.
+- Each stream is ~25% slower while all six write (`12–13` instead of `17 tok/s`); lowest free memory is unchanged (`6.9–7.2 GiB` per Spark).
+
 ## Anthropic Messages API
 
 `POST /v1/messages` accepts Anthropic Messages requests (streamed or not) alongside the OpenAI chat route. Send the key in `x-api-key` or `Authorization: Bearer`.
@@ -326,6 +335,21 @@ Example:
 ---
 
 ## Troubleshooting
+
+- **Raw DSML in chat replies** ([#296](https://github.com/MiaAI-Lab/DeepSeek-V4.1-Flash-1214-2x-DGX-Sparks/issues/296)). A generated call can appear in `message.content` or streamed `delta.content` when `tool_choice` is `"none"` or the name is absent from the offered tools. Only dispatch validated native `tool_calls`. Never execute markup copied from text.
+
+  Python clients can optionally use [tools/dsml_guard.py](tools/dsml_guard.py) before displaying a single-choice Chat Completions reply with tools. From the repository root, pass your request dictionary and a function that sends it and returns decoded JSON.
+
+  ```python
+  from tools.dsml_guard import guarded_chat
+
+  reply = guarded_chat(body, send, retry=True)
+  if reply.suppressed:
+      print("Tool markup suppressed. Check any native calls before continuing.")
+  # Process reply.data through your usual content and tool validation path.
+  ```
+
+  For streaming, `send` returns decoded data chunks without `[DONE]` and must raise on transport failure. The helper buffers one turn before display and returns a list of chunks. It removes visible content from the first DSML marker onward, including literal examples. Leave it off when discussing DSML itself. The optional retry costs one extra generation and only runs when there is no native call or preceding non-whitespace text. It keeps `tool_choice` unchanged. See [offline tests](tools/test_dsml_guard.py) for both response formats.
 
 - **`prepare.sh`: `MODEL_DIR does not exist`** — the EXL3 checkpoint is not downloaded by `prepare.sh`. Fetch it with the `hf download` line in [Quick Start](#quick-start) (or point `MODEL_DIR` at where it already is), then re-run `./scripts/prepare.sh`; finished steps are skipped.
 - **Engram download: `PermissionError` under `~/.cache/huggingface/hub/.locks`** — an earlier container wrote that cache as root. Set `HF_CACHE` in `scripts/local.sh` to a directory you own (for example `HF_CACHE=$HOME/.cache/dsv41-hf`) and re-run `./scripts/prepare.sh`.

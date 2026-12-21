@@ -77,7 +77,7 @@ class VisionMalloc(unittest.TestCase):
                     self.assertIn("/vision/vision_encoder.py", vision)
                     settings = [vision[i + 1] for i, s in enumerate(vision) if s == "-e"]
                     expected_preload = "VISION_PRELOAD=0" if host == "worker" else "VISION_PRELOAD=1"
-                    self.assertEqual(settings, [expected_preload] + (TUNING if setting != "0" else []))
+                    self.assertEqual(settings, [expected_preload, "VISION_WARMUP=1"] + (TUNING if setting != "0" else []))
                     self.assertFalse(any("MALLOC_" in s for cmd in ranks for s in cmd))
 
     def test_engine_malloc_and_memory_reclaim_defaults(self):
@@ -133,6 +133,29 @@ class VisionMalloc(unittest.TestCase):
             envs = [cmd[i + 1] for i, s in enumerate(cmd) if s == "-e"]
             self.assertEqual([e for e in envs if e.startswith("NCCL_MAX_NCHANNELS=")], ["NCCL_MAX_NCHANNELS=8"])
             self.assertEqual([e for e in envs if e.startswith("NCCL_BUFFSIZE=")], ["NCCL_BUFFSIZE=4194304"])
+
+    def test_local_nccl_overrides_reach_both_ranks(self):
+        local = "NCCL_MAX_NCHANNELS=8\nNCCL_BUFFSIZE=4194304\nNCCL_PROTO=LL\n"
+        for options in ({}, {"NCCL_MAX_NCHANNELS": "2"}):
+            with self.subTest(options=options):
+                p, calls = self.launch(local=local, VISION="0", **options)
+                self.assertEqual(p.returncode, 42, p.stdout + p.stderr)
+                self.assertEqual(len(calls), 2)
+                for cmd in calls:
+                    envs = [cmd[i + 1] for i, s in enumerate(cmd) if s == "-e"]
+                    prefixes = ("NCCL_MAX_NCHANNELS=", "NCCL_BUFFSIZE=", "NCCL_PROTO=")
+                    overrides = [e for e in envs if e.startswith(prefixes)]
+                    self.assertCountEqual(overrides, [
+                        "NCCL_MAX_NCHANNELS=" + options.get("NCCL_MAX_NCHANNELS", "8"),
+                        "NCCL_BUFFSIZE=4194304",
+                        "NCCL_PROTO=LL",
+                    ])
+
+    def test_invalid_local_nccl_override_rejected_before_launch(self):
+        p, calls = self.launch(local="NCCL_PROTO='not valid'\n", VISION="0")
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn("NCCL_PROTO has a value", p.stderr)
+        self.assertEqual(calls, [])
 
     def test_text_only(self):
         p, calls = self.launch(VISION="0", VISION_MALLOC_TUNING="1", ENGINE_MALLOC_TUNING="0")

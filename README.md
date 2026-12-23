@@ -202,6 +202,7 @@ Settings load in order: environment → `scripts/local.sh` → `.env` → defaul
 | `THINKING_BUDGET_MEDIUM` | `0` | Opt-in reasoning token cap for `medium` effort (`--thinking-budget-medium`) when a request omits `thinking_budget` (`0` disables) |
 | `LOOP_GUARD` | `1` | Adds the engine's `--loop-guard`: closes an open think block that repeats itself verbatim (`0` leaves replies unchanged) |
 | `TOOL_GRAMMAR` | `0` | `1` exports `TENSORFOLD_TOOL_GRAMMAR=1` to enable grammar enforcement on `tool_choice: "auto"` requests (`0` keeps auto tool calls unconstrained; `TENSORFOLD_TOOL_GRAMMAR` env also supported) |
+| `TOOL_NAME_ALIAS` | `0` | Opt-in `0141`: `1` exports `TENSORFOLD_TOOL_NAME_ALIAS=1` to map an unoffered DSML invoke name to the unique offered `<prefix>_<name>` or synonym (`bash`/`shell`, `read_file`/`read`, `write_file`/`write`, `edit_file`/`edit`) when its arguments fit `parameters` (`0` keeps unoffered invokes as text). Off by default: a guessed name can run a tool the model did not mean |
 | `TEMPERATURE`, `TOP_P`, `TOP_K`, `MIN_P` | unset | Optional server-default sampling flags (`--temperature`, `--top-p`, `--top-k`, `--min-p`) used when requests omit them (e.g. `TEMPERATURE=0.6`, `TOP_P=0.95`, `TOP_K=20` for long-context tool-heavy sessions; unset keeps engine defaults) |
 | `GRAMMAR` | `1` | Grammar-constrained output for `response_format` / tool schemas (`TF_DSV41_GRAMMAR`) |
 

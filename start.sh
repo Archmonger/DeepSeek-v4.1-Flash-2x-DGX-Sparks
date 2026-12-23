@@ -22,6 +22,7 @@ esac
 
 DRY=0; [[ "${DRY_RUN:-0}" == 1 ]] && DRY=1
 [[ "$VISION" =~ ^[01]$ ]] || die "VISION must be 0 or 1"
+[[ "$SESSION_DISK" =~ ^[01]$ ]] || die "SESSION_DISK must be 0 or 1, not $SESSION_DISK"
 [[ "$ENGINE_MALLOC_TUNING" =~ ^[01]$ ]] || die "ENGINE_MALLOC_TUNING must be 0 or 1"
 [[ "$ENGINE_NCCL_TRIM" =~ ^[01]$ ]] || die "ENGINE_NCCL_TRIM must be 0 or 1"
 [[ "$VISION_CONTAINER" != "$CONTAINER_NAME" ]] || die "VISION_CONTAINER must differ from CONTAINER_NAME"
@@ -29,8 +30,22 @@ DRY=0; [[ "${DRY_RUN:-0}" == 1 ]] && DRY=1
 running_here()   { [[ "$(docker inspect -f '{{.State.Running}}' "$CONTAINER_NAME" 2>/dev/null)" == true ]]; }
 
 vision_args=()
+vision_apply_placement_defaults() {
+  if (( ! ${_VISION_IDLE_UNLOAD_EXPLICIT:-0} )); then
+    VISION_IDLE_UNLOAD_S=$([[ "$VISION_ON_WORKER" == 1 ]] && echo 60 || echo 0)
+  fi
+  vision_args=(-e "VISION_PRELOAD=$(( VISION_IDLE_UNLOAD_S > 0 ? 0 : 1 ))")
+  [[ "$VISION_WARMUP" != 1 ]] || vision_args+=(-e VISION_WARMUP=1)
+  # the fork defaults VISION_WARMUP=1, so only an explicit setting is worth a warning
+  if (( ${_VISION_WARMUP_EXPLICIT:-0} )) && [[ "$VISION_WARMUP" == 1 && "$VISION_IDLE_UNLOAD_S" -gt 0 ]]; then
+    warn "VISION_WARMUP=1 has no effect while VISION_IDLE_UNLOAD_S>0; set VISION_IDLE_UNLOAD_S=0 to keep the warm-up"
+  fi
+  [[ "$VISION_MALLOC_TUNING" != 1 ]] || vision_args+=(-e MALLOC_ARENA_MAX=2 -e MALLOC_MMAP_THRESHOLD_=131072 -e MALLOC_TRIM_THRESHOLD_=131072)
+}
+
 vision_resolve_endpoints() {
   local host part
+  vision_apply_placement_defaults
   if [[ "$VISION_ON_WORKER" == 1 ]]; then
     if [[ -n "$VISION_ADDR" ]]; then
       VISION_BIND="${VISION_HOST:-${VISION_ADDR%:*}}"
@@ -89,7 +104,7 @@ vision_resolve_auto() {
     return 0
   fi
   delta=$(awk -v h="$here_gb" -v w="$worker_gb" 'BEGIN {printf "%.1f", w - h}')
-  if awk -v h="$here_gb" -v w="$worker_gb" -v m="$VISION_AUTO_MARGIN_GIB" 'BEGIN {exit !(w - h >= m)}'; then
+  if awk -v h="$here_gb" -v w="$worker_gb" -v m="$VISION_AUTO_MARGIN_GIB" 'BEGIN {exit !(w - h + 1e-6 >= m)}'; then
     VISION_ON_WORKER=1
     log "Vision placement (auto): worker $(worker_host 1) (${worker_gb} GiB avail vs ${here_gb} GiB here; delta +${delta} GiB >= ${VISION_AUTO_MARGIN_GIB} GiB margin)"
   else
@@ -112,11 +127,11 @@ vision_preflight() {
   fi
   [[ "$VISION_WARMUP" =~ ^[01]$ ]] || die "VISION_WARMUP must be 0 or 1"
   [[ "$VISION_MALLOC_TUNING" =~ ^[01]$ ]] || die "VISION_MALLOC_TUNING must be 0 or 1"
+  [[ "$VISION_ADAPTIVE_TOKENS" =~ ^[01]$ ]] || die "VISION_ADAPTIVE_TOKENS must be 0 or 1"
   [[ "$VISION_EMBED_CACHE_MIB" =~ ^(0|[1-9][0-9]{0,3})$ ]] && (( VISION_EMBED_CACHE_MIB <= 4096 )) || \
     die "VISION_EMBED_CACHE_MIB must be an integer from 0 to 4096, not $VISION_EMBED_CACHE_MIB"
   [[ "$VISION_IDLE_UNLOAD_S" =~ ^(0|[1-9][0-9]{0,5})$ ]] || \
     die "VISION_IDLE_UNLOAD_S must be an integer from 0 to 999999, not $VISION_IDLE_UNLOAD_S"
-  vision_args=(-e "VISION_PRELOAD=$(( VISION_IDLE_UNLOAD_S > 0 ? 0 : 1 ))")
   [[ "$VISION_CONTAINER" =~ ^[a-zA-Z0-9][a-zA-Z0-9_.-]*$ ]] || die "invalid VISION_CONTAINER"
   for v in VISION_PORT VISION_WAIT VISION_MAX_IMAGES VISION_MAX_ROWS; do
     [[ "${!v}" =~ ^[1-9][0-9]{0,8}$ ]] || die "$v must be a positive integer"
@@ -125,8 +140,6 @@ vision_preflight() {
   (( VISION_MAX_IMAGES <= 100 )) || die "VISION_MAX_IMAGES must be in 1..100"
   (( VISION_MAX_ROWS >= 1024 && VISION_MAX_ROWS <= 110000 )) || die "VISION_MAX_ROWS must be in 1024..110000"
   [[ -r tools/vision/vision_encoder.py ]] || die "missing tools/vision/vision_encoder.py"
-  [[ "$VISION_WARMUP" != 1 ]] || vision_args+=(-e VISION_WARMUP=1)
-  [[ "$VISION_MALLOC_TUNING" != 1 ]] || vision_args+=(-e MALLOC_ARENA_MAX=2 -e MALLOC_MMAP_THRESHOLD_=131072 -e MALLOC_TRIM_THRESHOLD_=131072)
   [[ "$VISION_ON_WORKER" == auto ]] || vision_resolve_endpoints
 }
 
@@ -195,7 +208,7 @@ start_vision() {
   fi
   if [[ "${VISION_ON_WORKER:-0}" == 1 ]]; then
     if (( DRY )); then
-      log "[dry-run] vision sidecar $VISION_CONTAINER on $(worker_host 1) ($VISION_BIND:$VISION_PORT, max_images=$VISION_MAX_IMAGES, max_rows=$VISION_MAX_ROWS, preload=$(( VISION_IDLE_UNLOAD_S > 0 ? 0 : 1 )), warmup=$VISION_WARMUP, cache_mib=$VISION_EMBED_CACHE_MIB, idle_unload_s=$VISION_IDLE_UNLOAD_S)"
+      log "[dry-run] vision sidecar $VISION_CONTAINER on $(worker_host 1) ($VISION_BIND:$VISION_PORT, max_images=$VISION_MAX_IMAGES, max_rows=$VISION_MAX_ROWS, preload=$(( VISION_IDLE_UNLOAD_S > 0 ? 0 : 1 )), warmup=$VISION_WARMUP, cache_mib=$VISION_EMBED_CACHE_MIB, idle_unload_s=$VISION_IDLE_UNLOAD_S, adaptive_tokens=$VISION_ADAPTIVE_TOKENS)"
     else
       # Stage files on the worker BEFORE stopping any live sidecar so transfer failures keep it up.
       worker 1 'test -n "$HOME" && rm -rf "$HOME/.cache/dsv41-tensorfold/vision.staging" && mkdir -p "$HOME/.cache/dsv41-tensorfold/vision.staging"' \
@@ -206,7 +219,7 @@ start_vision() {
         || die "could not activate staged vision files on $(worker_host 1)"
       [[ "$MODE" == vision ]] || docker rm -f "$VISION_CONTAINER" >/dev/null 2>&1 || true
       worker 1 "docker rm -f $(printf '%q' "$VISION_CONTAINER") >/dev/null 2>&1; true"
-      log "Vision sidecar: $VISION_CONTAINER on $(worker_host 1) ($VISION_BIND:$VISION_PORT, up to $VISION_MAX_IMAGES images/frames, $VISION_MAX_ROWS max rows, preload=$(( VISION_IDLE_UNLOAD_S > 0 ? 0 : 1 )), warmup=$VISION_WARMUP, cache_mib=$VISION_EMBED_CACHE_MIB, idle_unload_s=$VISION_IDLE_UNLOAD_S)"
+      log "Vision sidecar: $VISION_CONTAINER on $(worker_host 1) ($VISION_BIND:$VISION_PORT, up to $VISION_MAX_IMAGES images/frames, $VISION_MAX_ROWS max rows, preload=$(( VISION_IDLE_UNLOAD_S > 0 ? 0 : 1 )), warmup=$VISION_WARMUP, cache_mib=$VISION_EMBED_CACHE_MIB, idle_unload_s=$VISION_IDLE_UNLOAD_S, adaptive_tokens=$VISION_ADAPTIVE_TOKENS)"
       local wcmd
       wcmd='test -n "$HOME" && '
       wcmd+="docker run -d --name $(printf '%q' "$VISION_CONTAINER") --init --gpus all --network host --memory=6g"
@@ -216,27 +229,29 @@ start_vision() {
       wcmd+=" --entrypoint python3 $(printf '%q' "$IMAGE") /vision/vision_encoder.py"
       wcmd+=" --model /model --host $(printf '%q' "$VISION_BIND") --port $(printf '%q' "$VISION_PORT")"
       wcmd+=" --max-images $(printf '%q' "$VISION_MAX_IMAGES") --max-rows $(printf '%q' "$VISION_MAX_ROWS")"
-      wcmd+=" --idle-unload-s $(printf '%q' "$VISION_IDLE_UNLOAD_S") --cache-mib $(printf '%q' "$VISION_EMBED_CACHE_MIB") >/dev/null"
+      wcmd+=" --idle-unload-s $(printf '%q' "$VISION_IDLE_UNLOAD_S") --cache-mib $(printf '%q' "$VISION_EMBED_CACHE_MIB")"
+      [[ "$VISION_ADAPTIVE_TOKENS" != 1 ]] || wcmd+=" --adaptive-tokens"
+      wcmd+=" >/dev/null"
       worker 1 "$wcmd" || die "could not start vision sidecar on $(worker_host 1)"
       wait_vision 1
     fi
   else
     if (( DRY )); then
-      log "[dry-run] vision sidecar $VISION_CONTAINER on $VISION_BIND:$VISION_PORT (max_images=$VISION_MAX_IMAGES, max_rows=$VISION_MAX_ROWS, preload=$(( VISION_IDLE_UNLOAD_S > 0 ? 0 : 1 )), warmup=$VISION_WARMUP, cache_mib=$VISION_EMBED_CACHE_MIB, idle_unload_s=$VISION_IDLE_UNLOAD_S)"
+      log "[dry-run] vision sidecar $VISION_CONTAINER on $VISION_BIND:$VISION_PORT (max_images=$VISION_MAX_IMAGES, max_rows=$VISION_MAX_ROWS, preload=$(( VISION_IDLE_UNLOAD_S > 0 ? 0 : 1 )), warmup=$VISION_WARMUP, cache_mib=$VISION_EMBED_CACHE_MIB, idle_unload_s=$VISION_IDLE_UNLOAD_S, adaptive_tokens=$VISION_ADAPTIVE_TOKENS)"
     else
       docker rm -f "$VISION_CONTAINER" >/dev/null 2>&1 || true
       [[ "$MODE" == vision ]] || worker 1 "docker rm -f $(printf '%q' "$VISION_CONTAINER") >/dev/null 2>&1; true" 2>/dev/null || true
-      log "Vision sidecar: $VISION_CONTAINER on $VISION_BIND:$VISION_PORT (up to $VISION_MAX_IMAGES images/frames, $VISION_MAX_ROWS max rows, preload=$(( VISION_IDLE_UNLOAD_S > 0 ? 0 : 1 )), warmup=$VISION_WARMUP, cache_mib=$VISION_EMBED_CACHE_MIB, idle_unload_s=$VISION_IDLE_UNLOAD_S)"
+      log "Vision sidecar: $VISION_CONTAINER on $VISION_BIND:$VISION_PORT (up to $VISION_MAX_IMAGES images/frames, $VISION_MAX_ROWS max rows, preload=$(( VISION_IDLE_UNLOAD_S > 0 ? 0 : 1 )), warmup=$VISION_WARMUP, cache_mib=$VISION_EMBED_CACHE_MIB, idle_unload_s=$VISION_IDLE_UNLOAD_S, adaptive_tokens=$VISION_ADAPTIVE_TOKENS)"
+      local vcmd=(--model /model --host "$VISION_BIND" --port "$VISION_PORT"
+                  --max-images "$VISION_MAX_IMAGES" --max-rows "$VISION_MAX_ROWS"
+                  --idle-unload-s "$VISION_IDLE_UNLOAD_S" --cache-mib "$VISION_EMBED_CACHE_MIB")
+      [[ "$VISION_ADAPTIVE_TOKENS" != 1 ]] || vcmd+=(--adaptive-tokens)
       docker run -d --name "$VISION_CONTAINER" --init --gpus all --network host --memory=6g \
         "${vision_args[@]}" \
         -v "$MODEL_DIR:/model:ro" \
         -v "$PWD/tools/vision:/vision:ro" \
         --entrypoint python3 \
-        "$IMAGE" /vision/vision_encoder.py \
-          --model /model --host "$VISION_BIND" --port "$VISION_PORT" \
-          --max-images "$VISION_MAX_IMAGES" --max-rows "$VISION_MAX_ROWS" \
-          --idle-unload-s "$VISION_IDLE_UNLOAD_S" \
-          --cache-mib "$VISION_EMBED_CACHE_MIB" >/dev/null
+        "$IMAGE" /vision/vision_encoder.py "${vcmd[@]}" >/dev/null
       wait_vision 0
     fi
   fi
@@ -316,6 +331,12 @@ for v in THINKING_BUDGET_LOW THINKING_BUDGET_MEDIUM; do
   [[ "${!v}" =~ ^(0|[1-9][0-9]{0,9})$ ]] && (( ${!v} <= 4294967295 )) || die "$v must be an integer from 0 to 4294967295, not ${!v}"
 done
 [[ -z "$REASONING_EFFORT" || "$REASONING_EFFORT" =~ ^(low|medium|high|xhigh|max)$ ]] || die "REASONING_EFFORT must be low, medium, high, xhigh or max"
+[[ "$TOOL_GRAMMAR" =~ ^[01]$ ]] || die "TOOL_GRAMMAR must be 0 or 1, not $TOOL_GRAMMAR"
+[[ "$TOOL_NAME_ALIAS" =~ ^[01]$ ]] || die "TOOL_NAME_ALIAS must be 0 or 1, not $TOOL_NAME_ALIAS"
+[[ -z "$TEMPERATURE" || "$TEMPERATURE" =~ ^[0-9]+(\.[0-9]+)?$ ]] || die "TEMPERATURE must be a non-negative number, not $TEMPERATURE"
+[[ -z "$TOP_P" || "$TOP_P" =~ ^(0\.[0-9]*[1-9][0-9]*|1(\.0+)?)$ ]] || die "TOP_P must be a decimal above 0 and at most 1, not $TOP_P"
+[[ -z "$TOP_K" || "$TOP_K" =~ ^(0|[1-9][0-9]{0,6})$ ]] || die "TOP_K must be a non-negative integer, not $TOP_K"
+[[ -z "$MIN_P" || "$MIN_P" =~ ^(0(\.[0-9]+)?|1(\.0+)?)$ ]] || die "MIN_P must be a decimal from 0 to 1, not $MIN_P"
 [[ "$SPARK_ATTIC" =~ ^(auto|0|1)$ ]] || die "SPARK_ATTIC must be auto, 0, or 1, not $SPARK_ATTIC"
 [[ "$SPARK_ATTIC_MIB" == auto || ( "$SPARK_ATTIC_MIB" =~ ^[1-9][0-9]*$ && $(( SPARK_ATTIC_MIB % 2 )) -eq 0 ) ]] || \
   die "SPARK_ATTIC_MIB must be auto or a positive even integer (multiple of 2 MiB), not $SPARK_ATTIC_MIB"
@@ -337,6 +358,10 @@ SERVE=(tensorfold-dsv41 serve /model --host "$HOST" --port "$PORT" --name "$SERV
 [[ "${THINKING_BUDGET_LOW:-0}" == 0 ]] || SERVE+=(--thinking-budget-low "$THINKING_BUDGET_LOW")
 [[ "${THINKING_BUDGET_MEDIUM:-0}" == 0 ]] || SERVE+=(--thinking-budget-medium "$THINKING_BUDGET_MEDIUM")
 [[ "$LOOP_GUARD" != 1 ]] || SERVE+=(--loop-guard)
+[[ -z "$TEMPERATURE" ]] || SERVE+=(--temperature "$TEMPERATURE")
+[[ -z "$TOP_P" ]] || SERVE+=(--top-p "$TOP_P")
+[[ -z "$TOP_K" ]] || SERVE+=(--top-k "$TOP_K")
+[[ -z "$MIN_P" ]] || SERVE+=(--min-p "$MIN_P")
 [[ "$API_KEY" != 1 ]] || SERVE+=(--api-key-file "$API_KEY_IN_CONTAINER")
 SERVE+=("$@")
 
@@ -353,7 +378,8 @@ STEPS=5
 step() { printf '%s[%s/%s]%s %s%s%s\n' "$M" "$1" "$STEPS" "$R" "$B" "$2" "$R"; }
 
 command -v docker >/dev/null || die "docker is not installed"
-mkdir -p "$STATE_DIR" "$LOG_DIR" "$PREPARED_DIR" "$SESSIONS_DIR" "$RUNTIME_CACHE_DIR"
+mkdir -p "$STATE_DIR" "$LOG_DIR" "$PREPARED_DIR" "$RUNTIME_CACHE_DIR" "$RUNTIME_CACHE_DIR/file-digests"
+[[ "$SESSION_DISK" != 1 ]] || mkdir -p "$SESSIONS_DIR"
 exec 8>"$STATE_DIR/start.lock"
 flock -n 8 || die "another ./start.sh is already running; wait for it to finish"
 (( DRY )) && log "DRY_RUN=1: printing docker commands; nothing is stopped, started or prepared"
@@ -739,16 +765,23 @@ if (( ATTIC_ACTIVE[1] == 1 )); then
   )
 fi
 
+SESSION_MKDIR_R1=""
+SESSION_VOL_R1=""
+if [[ "$SESSION_DISK" == 1 ]]; then
+  SESSION_MKDIR_R1=" $WORKER_SESSIONS_DIR"
+  SESSION_VOL_R1="-v $WORKER_SESSIONS_DIR:/sessions"
+fi
 cmd1="tf-dsv41 follow /model /assets"
-remote="mkdir -p $WORKER_PREPARED_DIR $WORKER_SESSIONS_DIR $WORKER_RUNTIME_CACHE_DIR && \
+remote="mkdir -p $WORKER_PREPARED_DIR${SESSION_MKDIR_R1} $WORKER_RUNTIME_CACHE_DIR $WORKER_RUNTIME_CACHE_DIR/file-digests && \
   docker run -d --name $CONTAINER_NAME $RUN_ARGS $SECCOMP_ARG_WORKER \
     -v $WORKER_MODEL_DIR:/model:ro \
     -v $WORKER_ENGRAM_DIR:/engram:ro \
     -v $WORKER_ASSETS_DIR:/assets:ro \
     -v $WORKER_RANK_SECRET_FILE:/run/secrets/rank-secret:ro \
     -v $WORKER_PREPARED_DIR:/prepared \
-    -v $WORKER_SESSIONS_DIR:/sessions \
+    ${SESSION_VOL_R1} \
     -v $WORKER_RUNTIME_CACHE_DIR:/cache \
+    -v $WORKER_RUNTIME_CACHE_DIR/file-digests:/root/.cache/tensorfold/file-digests \
     ${ATTIC_VOL_R1} \
     $(envs "${ENGINE_ENV[@]}" "${ATTIC_ENV_R1[@]}" "TF_TP_RANK=1" "TF_TP_ROCE_HCA=${NODE_HCAS[1]}") \
     $(rank_nccl_env 1) \
@@ -767,8 +800,9 @@ here=(docker run -d --name "$CONTAINER_NAME" $RUN_ARGS $SECCOMP_ARG_LOCAL
       -v "$ASSETS_DIR:/assets:ro"
       -v "$RANK_SECRET_FILE:/run/secrets/rank-secret:ro"
       -v "$PREPARED_DIR:/prepared"
-      -v "$SESSIONS_DIR:/sessions"
-      -v "$RUNTIME_CACHE_DIR:/cache")
+      -v "$RUNTIME_CACHE_DIR:/cache"
+      -v "$RUNTIME_CACHE_DIR/file-digests:/root/.cache/tensorfold/file-digests")
+[[ "$SESSION_DISK" != 1 ]] || here+=(-v "$SESSIONS_DIR:/sessions")
 if [[ "$API_KEY" == 1 ]]; then here+=(-v "$API_KEY_FILE:$API_KEY_IN_CONTAINER:ro"); fi
 ATTIC_ENV_R0=()
 if (( ATTIC_ACTIVE[0] == 1 )); then
@@ -828,7 +862,7 @@ fi
 
 if awk -v g="$MEMGUARD_GIB" 'BEGIN {exit !(g > 0)}'; then
   mem_here=$(mem_available_gib)
-  mem_there=$(worker 1 "awk '/^MemAvailable:/ {printf \"%.1f\", \$2 / 1048576}' /proc/meminfo" 2>/dev/null || echo "?")
+  mem_there=$(worker 1 "$(declare -f mem_counting mem_available_gib); mem_available_gib" 2>/dev/null || echo "?")
   log "Memory after load: ${mem_here} GiB available here, ${mem_there} GiB on $(worker_host 1) (memguard floor: $MEMGUARD_GIB GiB)"
   if [[ "$VISION" == 1 && "$VISION_ON_WORKER" == 0 ]] && \
      awk -v h="$mem_here" -v w="$mem_there" 'BEGIN {exit !(h ~ /^[0-9]+(\.[0-9]+)?$/ && w ~ /^[0-9]+(\.[0-9]+)?$/ && h < 5.5 && w - h >= 1.5)}'; then

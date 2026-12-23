@@ -1,9 +1,22 @@
-Subject: [PATCH] dsv41: check cancellation between whole-prompt replay groups
+From 530dd582525e4009cb77f52277026ff373c19e56 Mon Sep 17 00:00:00 2001
+From: MiaAI-Lab <MiaAI-Lab@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 01:54:10 +0200
+Subject: [PATCH] 0121-dsv41-0121-cancel-whole-replay-prefill
+
+---
+ zig/src/families/deepseek_v41/draft/iface.zig |  8 +-
+ zig/src/families/deepseek_v41/draft/lanes.zig |  2 +-
+ .../families/deepseek_v41/draft_host_test.zig |  1 +
+ zig/src/families/deepseek_v41/target.zig      | 19 ++++-
+ .../families/deepseek_v41/whole_prefill.zig   | 77 +++++++++++++++++++
+ 5 files changed, 101 insertions(+), 6 deletions(-)
+ create mode 100644 zig/src/families/deepseek_v41/whole_prefill.zig
 
 diff --git a/zig/src/families/deepseek_v41/draft/iface.zig b/zig/src/families/deepseek_v41/draft/iface.zig
+index 3eb1d42f3..0f7da87da 100644
 --- a/zig/src/families/deepseek_v41/draft/iface.zig
 +++ b/zig/src/families/deepseek_v41/draft/iface.zig
-@@ -33,8 +33,12 @@
+@@ -33,8 +33,12 @@ pub const Segment = struct {
  /// A slot's last rows' taps (bf16 [rows, 3 x hidden] at `address`); `map`: tree window row -> taps row (branches.zig).
  pub const Taps = struct { address: u64, rows: u32, stride: u32, map: ?[]const u32 = null };
  
@@ -19,9 +32,10 @@ diff --git a/zig/src/families/deepseek_v41/draft/iface.zig b/zig/src/families/de
  pub const Target = struct {
      ptr: *anyopaque,
 diff --git a/zig/src/families/deepseek_v41/draft/lanes.zig b/zig/src/families/deepseek_v41/draft/lanes.zig
+index 83b4aba4e..0bbe5ad93 100644
 --- a/zig/src/families/deepseek_v41/draft/lanes.zig
 +++ b/zig/src/families/deepseek_v41/draft/lanes.zig
-@@ -201,8 +201,8 @@
+@@ -201,8 +201,8 @@ pub const Lanes = struct {
          x.target.admit(slot, s.max_new);
          if (s.images.len > 0) try x.target.setImages(slot, s.images);
          try x.target.setKey(slot, s.key);
@@ -32,18 +46,20 @@ diff --git a/zig/src/families/deepseek_v41/draft/lanes.zig b/zig/src/families/de
          s.cached = @intCast(x.target.resumedRows(slot));
          if (x.target.lastMiss(slot)) |m| s.cache_why = iface.Target.missWhy(m);
 diff --git a/zig/src/families/deepseek_v41/draft_host_test.zig b/zig/src/families/deepseek_v41/draft_host_test.zig
+index d38479adf..d0ba56dfc 100644
 --- a/zig/src/families/deepseek_v41/draft_host_test.zig
 +++ b/zig/src/families/deepseek_v41/draft_host_test.zig
-@@ -11,4 +11,5 @@
+@@ -11,4 +11,5 @@ test {
  
  test {
      _ = @import("draft/review_release_test.zig");
 +    _ = @import("whole_prefill.zig");
  }
 diff --git a/zig/src/families/deepseek_v41/target.zig b/zig/src/families/deepseek_v41/target.zig
+index ac9df0268..ae4583873 100644
 --- a/zig/src/families/deepseek_v41/target.zig
 +++ b/zig/src/families/deepseek_v41/target.zig
-@@ -228,8 +228,22 @@
+@@ -228,8 +228,22 @@ pub const GpuTarget = struct {
          return if (finish_) finish(p, slot, ids, sampling, draw) else prefill(p, slot, ids, sampling, draw);
      }
  
@@ -66,7 +82,7 @@ diff --git a/zig/src/families/deepseek_v41/target.zig b/zig/src/families/deepsee
          const bits = t.takeFirst(slot);
          if (!available(p, slot)) return error.SlotUnavailable;
          if (t.rows) |b| try b.beginPrefill(slot) else if (slot != 0) return error.Slots;
-@@ -252,7 +266,6 @@
+@@ -252,7 +266,6 @@ pub const GpuTarget = struct {
          errdefer if (t.sessions != null) t.abandon(slot);
          const imgs = t.takeImages(slot);
          const prompt_key = t.takeKey(slot);
@@ -74,7 +90,7 @@ diff --git a/zig/src/families/deepseek_v41/target.zig b/zig/src/families/deepsee
          var vid_ids_owned: ?[]u32 = null;
          defer if (vid_ids_owned) |b| t.f.gpa.free(b);
          var vrows: ?@import("vision_cuda.zig").Rows = null;
-@@ -324,13 +337,13 @@
+@@ -324,13 +337,13 @@ pub const GpuTarget = struct {
              for (moved_cuts) |s_at| {
                  const cut: usize = @intCast(s_at);
                  if (cut < from or cut > at + sp.prefill) return error.BadMark;
@@ -92,6 +108,7 @@ diff --git a/zig/src/families/deepseek_v41/target.zig b/zig/src/families/deepsee
              if (!quiet and marked > 0) std.log.scoped(.dsv41).info("sessions: slot {d} prompt {d} resumed {d}, snapshots at {any} ({d} marks so far)", .{ slot, eff_ids.len, at, moved_cuts, t.marks_saved });
 diff --git a/zig/src/families/deepseek_v41/whole_prefill.zig b/zig/src/families/deepseek_v41/whole_prefill.zig
 new file mode 100644
+index 000000000..7f0a7805e
 --- /dev/null
 +++ b/zig/src/families/deepseek_v41/whole_prefill.zig
 @@ -0,0 +1,77 @@
@@ -172,3 +189,6 @@ new file mode 100644
 +        try t.expectEqual(@as(usize, cut), at);
 +    }
 +}
+-- 
+2.43.0
+

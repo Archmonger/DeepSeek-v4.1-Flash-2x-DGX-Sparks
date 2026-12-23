@@ -1,22 +1,31 @@
+From 13b307ab9c60d25a9181596b512e225290ae7297 Mon Sep 17 00:00:00 2001
+From: MiaAI-Lab <MiaAI-Lab@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 01:54:29 +0200
+Subject: [PATCH] 0131-dsv41-0131-c1-decode-turbo-and-dsml-fix
+
 ---
- zig/kernels/cuda/deepseek_v41/router_gemv.cu       |  48 ++++++--
- zig/kernels/cuda/deepseek_v41/router_narrow.cuh    | 131 ++++++++++++---------
- zig/kernels/cuda/deepseek_v41/sampling.cu          |  56 ++++++---
- zig/kernels/cuda/exl3_block/x3ld_epi.cu            |  66 ++++++++---
- zig/src/cuda/exl3_block_exl3.zig                   |   6 +-
- zig/src/families/deepseek_v41/block_moe.zig        |   9 +-
- zig/src/families/deepseek_v41/block_prefetch.zig   |   2 +
- zig/src/families/deepseek_v41/block_wide.zig       |  26 ++--
- zig/src/families/deepseek_v41/catalog_geometry.zig |   2 +-
- zig/src/families/deepseek_v41/dspark_rows.zig      |  10 +-
- zig/src/families/deepseek_v41/dspark_slots.zig     |   2 +-
- .../families/deepseek_v41/dspark_slots_device.zig  |  11 +-
- zig/src/families/deepseek_v41/kernels_ops.zig      |  14 ++-
- zig/src/families/deepseek_v41/kernels_shapes.zig   |  10 +-
- zig/src/families/deepseek_v41/sampling_kernels.zig |   2 +-
- 15 files changed, 261 insertions(+), 134 deletions(-)
+ zig/kernels/cuda/deepseek_v41/router_gemv.cu  |  48 +++++--
+ .../cuda/deepseek_v41/router_narrow.cuh       | 131 ++++++++++--------
+ zig/kernels/cuda/deepseek_v41/sampling.cu     |  56 +++++---
+ zig/kernels/cuda/exl3_block/x3ld_epi.cu       |  66 +++++++--
+ zig/src/cuda/exl3_block_exl3.zig              |   6 +-
+ zig/src/families/deepseek_v41/block_moe.zig   |   9 +-
+ .../families/deepseek_v41/block_prefetch.zig  |   2 +
+ zig/src/families/deepseek_v41/block_wide.zig  |  26 +++-
+ .../deepseek_v41/catalog_geometry.zig         |   2 +-
+ zig/src/families/deepseek_v41/dspark_rows.zig |  10 +-
+ .../families/deepseek_v41/dspark_slots.zig    |   2 +-
+ .../deepseek_v41/dspark_slots_device.zig      |  11 +-
+ zig/src/families/deepseek_v41/kernels_ops.zig |  14 +-
+ .../families/deepseek_v41/kernels_shapes.zig  |  10 +-
+ .../deepseek_v41/sampling_kernels.zig         |   2 +-
+ zig/src/server/tool_dsml.zig                  |  62 ++++++++-
+ zig/src/server/tool_dsml_reply_test.zig       |  20 +++
+ zig/src/server/tool_dsml_stream.zig           |  25 +++-
+ 18 files changed, 363 insertions(+), 139 deletions(-)
+
 diff --git a/zig/kernels/cuda/deepseek_v41/router_gemv.cu b/zig/kernels/cuda/deepseek_v41/router_gemv.cu
-index 221d990e108be265f840a3022eb5c40982e7fb2c..18a612217f229815cfa2fd18a46168100e47dd0a 100644
+index 88f98cbc2..e1e1ee192 100644
 --- a/zig/kernels/cuda/deepseek_v41/router_gemv.cu
 +++ b/zig/kernels/cuda/deepseek_v41/router_gemv.cu
 @@ -20,7 +20,7 @@ constexpr int EPL = 16;             // experts a lane in the selection: E <= 512
@@ -111,7 +120,7 @@ index 221d990e108be265f840a3022eb5c40982e7fb2c..18a612217f229815cfa2fd18a4616810
  template __global__ void dsv41_rg::narrow_kernel<10, 2>(const dsv41_rg::Args);
  template __global__ void dsv41_rg::narrow_kernel<12, 2>(const dsv41_rg::Args);
 diff --git a/zig/kernels/cuda/deepseek_v41/router_narrow.cuh b/zig/kernels/cuda/deepseek_v41/router_narrow.cuh
-index 2b38f41edb09369d0ab0b7d476eec1d3588c4383..c55c6cf8e48ee5e914b65ab0e5d5cbd6a5aaf2f7 100644
+index 2b38f41ed..c55c6cf8e 100644
 --- a/zig/kernels/cuda/deepseek_v41/router_narrow.cuh
 +++ b/zig/kernels/cuda/deepseek_v41/router_narrow.cuh
 @@ -1,4 +1,4 @@
@@ -285,7 +294,7 @@ index 2b38f41edb09369d0ab0b7d476eec1d3588c4383..c55c6cf8e48ee5e914b65ab0e5d5cbd6
 +    (void)bias_warm;
  }
 diff --git a/zig/kernels/cuda/deepseek_v41/sampling.cu b/zig/kernels/cuda/deepseek_v41/sampling.cu
-index 2ca2653bae3c8b1b71c3b56cee3b06c9f11380da..79527fa83aeb2852f6f2ae8d13ff9facfa8992ab 100644
+index 2ca2653ba..79527fa83 100644
 --- a/zig/kernels/cuda/deepseek_v41/sampling.cu
 +++ b/zig/kernels/cuda/deepseek_v41/sampling.cu
 @@ -2608,7 +2608,7 @@ struct FullSlotParam {
@@ -369,7 +378,7 @@ index 2ca2653bae3c8b1b71c3b56cee3b06c9f11380da..79527fa83aeb2852f6f2ae8d13ff9fac
              s_cum = cum;
              s_keep = keep;
 diff --git a/zig/kernels/cuda/exl3_block/x3ld_epi.cu b/zig/kernels/cuda/exl3_block/x3ld_epi.cu
-index aad6774a49b6a7a3edeebbfc8b07457ef8ce0814..3143c392ae373663eb337efe5fded24f7222b325 100644
+index aad6774a4..3143c392a 100644
 --- a/zig/kernels/cuda/exl3_block/x3ld_epi.cu
 +++ b/zig/kernels/cuda/exl3_block/x3ld_epi.cu
 @@ -14,6 +14,36 @@ using tf_exl3_experts::fwht128;
@@ -502,10 +511,10 @@ index aad6774a49b6a7a3edeebbfc8b07457ef8ce0814..3143c392ae373663eb337efe5fded24f
                      }
                  }
 diff --git a/zig/src/cuda/exl3_block_exl3.zig b/zig/src/cuda/exl3_block_exl3.zig
-index 9fb63a2b3186c18ee3a0dc2f69653add382adf40..d651e96c6f16d7c4321b0d8cdf5533712bf55c71 100644
+index 6f984011b..9defd8d20 100644
 --- a/zig/src/cuda/exl3_block_exl3.zig
 +++ b/zig/src/cuda/exl3_block_exl3.zig
-@@ -344,7 +344,11 @@ pub const Ops = struct {
+@@ -358,7 +358,11 @@ pub const Ops = struct {
          var a: cuda.Args = .{};
          g.add(&a);
          a.add(epi);
@@ -519,7 +528,7 @@ index 9fb63a2b3186c18ee3a0dc2f69653add382adf40..d651e96c6f16d7c4321b0d8cdf553371
  
      /// x3pf (expert_prefill.grouped): the same Z, MTL member tiles a program.
 diff --git a/zig/src/families/deepseek_v41/block_moe.zig b/zig/src/families/deepseek_v41/block_moe.zig
-index aca6cb8fdd674f0f50cc31e7120f9f92915e69f5..a379114501bbafd7f5f0e430cee66a0e3dfd1901 100644
+index aca6cb8fd..a37911450 100644
 --- a/zig/src/families/deepseek_v41/block_moe.zig
 +++ b/zig/src/families/deepseek_v41/block_moe.zig
 @@ -300,11 +300,12 @@ pub fn moe(e: *E, L: u32) !void {
@@ -540,7 +549,7 @@ index aca6cb8fdd674f0f50cc31e7120f9f92915e69f5..a379114501bbafd7f5f0e430cee66a0e
          return;
      }
 diff --git a/zig/src/families/deepseek_v41/block_prefetch.zig b/zig/src/families/deepseek_v41/block_prefetch.zig
-index 5a550488adc31f0f56fa2b7797b335823da66ce3..aac694fcf635952990340f3d04d80206bc6afe86 100644
+index 5a550488a..aac694fcf 100644
 --- a/zig/src/families/deepseek_v41/block_prefetch.zig
 +++ b/zig/src/families/deepseek_v41/block_prefetch.zig
 @@ -55,8 +55,10 @@ pub fn l2pfSources(e: *Emitter, L: u32, site: L2Site) ![]const L2Src {
@@ -555,7 +564,7 @@ index 5a550488adc31f0f56fa2b7797b335823da66ce3..aac694fcf635952990340f3d04d80206
              const kt: u64 = @intCast(@divExact(D, 16));
              const f_budget = e.o.siteBudget(.f);
 diff --git a/zig/src/families/deepseek_v41/block_wide.zig b/zig/src/families/deepseek_v41/block_wide.zig
-index 8ba703c75b3e1f417205d27a4bdaa4aaac44af07..30f40d7b8225bb1762760d370263abd238c660b2 100644
+index 8ba703c75..30f40d7b8 100644
 --- a/zig/src/families/deepseek_v41/block_wide.zig
 +++ b/zig/src/families/deepseek_v41/block_wide.zig
 @@ -154,16 +154,28 @@ pub fn decode(e: *E, layer: ?u32, which: []const u8, mode: anytype, in_place: bo
@@ -595,7 +604,7 @@ index 8ba703c75b3e1f417205d27a4bdaa4aaac44af07..30f40d7b8225bb1762760d370263abd2
      try std.testing.expectEqual([3]i64{ 10, 2, 0 }, routerCfg(10));
      try std.testing.expectEqual([3]i64{ 12, 2, 0 }, routerCfg(11));
 diff --git a/zig/src/families/deepseek_v41/catalog_geometry.zig b/zig/src/families/deepseek_v41/catalog_geometry.zig
-index d6f0de84f5e9e29795f709759404583e551a66ca..657b9a37959ba70f5d4cc5930761eda73017c468 100644
+index d6f0de84f..657b9a379 100644
 --- a/zig/src/families/deepseek_v41/catalog_geometry.zig
 +++ b/zig/src/families/deepseek_v41/catalog_geometry.zig
 @@ -23,7 +23,7 @@ pub fn operators(f: dk.ops.Functions) void {
@@ -608,7 +617,7 @@ index d6f0de84f5e9e29795f709759404583e551a66ca..657b9a37959ba70f5d4cc5930761eda7
          note(value, o.pfd.threads(i), o.pfd.smem(i, o.pfd.k2s[ki]), 1);
      };
 diff --git a/zig/src/families/deepseek_v41/dspark_rows.zig b/zig/src/families/deepseek_v41/dspark_rows.zig
-index e2ef4d148a586b31bb52bc852251521cb555db18..d43487cca8c0fd17720627612a29ff3cc6a4897d 100644
+index e2ef4d148..d43487cca 100644
 --- a/zig/src/families/deepseek_v41/dspark_rows.zig
 +++ b/zig/src/families/deepseek_v41/dspark_rows.zig
 @@ -189,7 +189,7 @@ pub fn proposeOf(msg: []const i64, valid: []const u64, out: []Member) ![]Member
@@ -645,7 +654,7 @@ index e2ef4d148a586b31bb52bc852251521cb555db18..d43487cca8c0fd17720627612a29ff3c
      return .{ .ms = ms_out[0..k], .params = params_out[0..k], .at = at, .width = width, .emit_j = emit_j, .compact = compact };
  }
 diff --git a/zig/src/families/deepseek_v41/dspark_slots.zig b/zig/src/families/deepseek_v41/dspark_slots.zig
-index 6af005bdc0dd391efc524d6f3361848aaa79e33e..6b83b7c3e1bd87f9d7fa967f9061198eeac0b84e 100644
+index 6af005bdc..6b83b7c3e 100644
 --- a/zig/src/families/deepseek_v41/dspark_slots.zig
 +++ b/zig/src/families/deepseek_v41/dspark_slots.zig
 @@ -681,7 +681,7 @@ pub const SlotPass = struct {
@@ -658,7 +667,7 @@ index 6af005bdc0dd391efc524d6f3361848aaa79e33e..6b83b7c3e1bd87f9d7fa967f9061198e
                  try x.dev.?.settle();
                  return;
 diff --git a/zig/src/families/deepseek_v41/dspark_slots_device.zig b/zig/src/families/deepseek_v41/dspark_slots_device.zig
-index 170d406104a274fc0b8bf569e0fc7af8e5d7911e..8ccca80c91a70d0b5403aa02d305e5e8b4f5cc16 100644
+index 170d40610..8ccca80c9 100644
 --- a/zig/src/families/deepseek_v41/dspark_slots_device.zig
 +++ b/zig/src/families/deepseek_v41/dspark_slots_device.zig
 @@ -33,7 +33,7 @@ fn resolveTopP(sampled: bool, top_p: f64) f64 {
@@ -705,7 +714,7 @@ index 170d406104a274fc0b8bf569e0fc7af8e5d7911e..8ccca80c91a70d0b5403aa02d305e5e8
      }
      b.full = use_full;
 diff --git a/zig/src/families/deepseek_v41/kernels_ops.zig b/zig/src/families/deepseek_v41/kernels_ops.zig
-index 73c3de5e670df9eed57b5ef7a09262e968d396f6..4757af994490d1f9ad5949a62f5318a63fae0814 100644
+index ce749a031..c5ec81067 100644
 --- a/zig/src/families/deepseek_v41/kernels_ops.zig
 +++ b/zig/src/families/deepseek_v41/kernels_ops.zig
 @@ -34,7 +34,7 @@ pub const Functions = struct {
@@ -714,10 +723,10 @@ index 73c3de5e670df9eed57b5ef7a09262e968d396f6..4757af994490d1f9ad5949a62f5318a6
      narrow: [rg.rts.len][rg.narrow.len]cuda.Function,
 -    narrow_extra: [rg.narrow_extra_rts.len]cuda.Function,
 +    narrow_extra: [rg.narrow_extra.len]cuda.Function,
-     pfd: [pfd.k2s.len][2][pfd.cfgs.len]?cuda.Function, // [k2][lanes][cfg]; K2 16 has no lanes kernels
-     pfd_dequant: [pfd.k2s.len][2]?cuda.Function,
-     /// Native sm_121 FP8 Tensor Core (QMMA.16832) pfdense for K2=10,12 mul1; null in older fatbins
-@@ -118,8 +118,8 @@ pub const Functions = struct {
+     /// 0112 (TF_DSV41_PF_ROUTER_TC): select top-K from cuBLASLt fp32 logits; null in older fatbins
+     router_select_logits: ?cuda.Function = null,
+     pf_router_tc: bool = false,
+@@ -121,8 +121,8 @@ pub const Functions = struct {
              inline for (rg.wide, 0..) |c, j| f.gemv[i][j] = try m_rg.function(rg.gemvSymbol(rt, c[0], c[1]));
              inline for (rg.narrow, 0..) |nw, j| f.narrow[i][j] = try m_rg.function(rg.narrowSymbol(rt, nw));
          }
@@ -726,9 +735,9 @@ index 73c3de5e670df9eed57b5ef7a09262e968d396f6..4757af994490d1f9ad5949a62f5318a6
 +        inline for (rg.narrow_extra, 0..) |p, i| {
 +            f.narrow_extra[i] = try m_rg.function(rg.narrowSymbol(p[0], p[1]));
          }
-         inline for (pfd.k2s, 0..) |k2, ki| inline for (.{ false, true }, 0..) |lanes, li| {
-             inline for (0..pfd.cfgs.len) |c| {
-@@ -583,9 +583,11 @@ pub const Ops = struct {
+         f.router_select_logits = m_rg.function("tf_dsv41_router_select_logits") catch null;
+         f.pf_router_tc = false;
+@@ -602,9 +602,11 @@ pub const Ops = struct {
          var args: cuda.Args = .{};
          args.add(a);
          if (ew == 0) {
@@ -744,7 +753,7 @@ index 73c3de5e670df9eed57b5ef7a09262e968d396f6..4757af994490d1f9ad5949a62f5318a6
              const ni = std.mem.indexOfScalar(u32, &rg.narrow, nw).?;
              return o.go(o.f.narrow[ri][ni], .{ (E + nw - 1) / nw, (R + rt - 1) / rt, 1 }, nw * 32, 0, null, &args);
 diff --git a/zig/src/families/deepseek_v41/kernels_shapes.zig b/zig/src/families/deepseek_v41/kernels_shapes.zig
-index e2e9d73173289619b5c81c79fe11202ed4ccab08..e15fd72c7d0262f87ca13b0fda6dcb58ec59db0a 100644
+index e2e9d7317..e15fd72c7 100644
 --- a/zig/src/families/deepseek_v41/kernels_shapes.zig
 +++ b/zig/src/families/deepseek_v41/kernels_shapes.zig
 @@ -281,7 +281,7 @@ pub const rg = struct {
@@ -772,7 +781,7 @@ index e2e9d73173289619b5c81c79fe11202ed4ccab08..e15fd72c7d0262f87ca13b0fda6dcb58
          if (a.group != 0 and (a.select == 0 or !is_narrow or R > rt or a.GE < 1 or a.GE > GE_MAX)) return error.Shape;
      }
 diff --git a/zig/src/families/deepseek_v41/sampling_kernels.zig b/zig/src/families/deepseek_v41/sampling_kernels.zig
-index 2cd2844c4fe6a4c9e6fc80f5ecf6998d592c59e0..af2266d846366fdee872a2494b21e10e707fa26b 100644
+index 2cd2844c4..af2266d84 100644
 --- a/zig/src/families/deepseek_v41/sampling_kernels.zig
 +++ b/zig/src/families/deepseek_v41/sampling_kernels.zig
 @@ -59,7 +59,7 @@ pub const Functions = struct {
@@ -784,3 +793,203 @@ index 2cd2844c4fe6a4c9e6fc80f5ecf6998d592c59e0..af2266d846366fdee872a2494b21e10e
      };
  
      pub const EmcFns = struct {
+diff --git a/zig/src/server/tool_dsml.zig b/zig/src/server/tool_dsml.zig
+index 087174f65..951c48cb8 100644
+--- a/zig/src/server/tool_dsml.zig
++++ b/zig/src/server/tool_dsml.zig
+@@ -226,6 +226,36 @@ fn skipSpace(text: []const u8, from: usize) usize {
+     return i;
+ }
+ 
++pub const Aborted = union(enum) { no, wait, skip: usize };
++
++fn abortedParamEndOpen(text: []const u8, i: usize, param_open: []const u8) Aborted {
++    if (param_open.len < 3) return .no;
++    const prefix = param_open[0 .. param_open.len - 2]; // strips trailing `="`
++    const rest = text[i..];
++    if (!std.mem.startsWith(u8, rest, prefix)) return .no;
++    if (std.mem.startsWith(u8, rest, param_open)) return .no;
++    const after = prefix.len;
++    if (after >= rest.len) return .wait;
++    if (rest[after] == '=' or rest[after] == '"') return .no;
++    const lim = @min(rest.len, after + 64);
++    for (rest[after..lim], after..) |c, off| {
++        if (c == '>') return .{ .skip = i + off + 1 };
++        if (c == '=' or c == '"' or c == '\n' or c == '\r') return .no;
++    }
++    return if (rest.len < after + 64) .wait else .no;
++}
++
++/// Detects a self-aborted orphan parameter opener like `<｜DSML｜ parameter name<|/dev/null>` (no `="`).
++pub fn abortedParamEnd(text: []const u8, i: usize, sp: *const Spelling, locked: ?[]const u8) Aborted {
++    if (locked) |open| return abortedParamEndOpen(text, i, open);
++    switch (abortedParamEndOpen(text, i, sp.param_open)) {
++        .no => {},
++        else => |r| return r,
++    }
++    if (sp.alt_param_open) |alt| return abortedParamEndOpen(text, i, alt);
++    return .no;
++}
++
+ const ParamPair = struct { open: []const u8, close: []const u8 };
+ 
+ fn matchParamOpen(rest: []const u8, sp: *const Spelling, chosen: *?ParamPair) enum { matched, part, no } {
+@@ -270,18 +300,32 @@ fn scanBlock(text: []const u8, after_open: usize, sp: *const Spelling) ScanResul
+             if (text[q + 1] != '>') return .malformed;
+             pos = q + 2;
+             invokes_seen += 1;
++            var skipped_orphan = false;
++            var params_seen: usize = 0;
+             while (true) {
+                 pos = skipSpace(text, pos);
+                 if (pos >= text.len) return .incomplete;
+                 const prest = text[pos..];
+                 if (std.mem.startsWith(u8, prest, sp.invoke_close)) {
++                    if (skipped_orphan and params_seen == 0) return .malformed;
+                     pos += sp.invoke_close.len;
+                     break;
+                 }
+                 switch (matchParamOpen(prest, sp, &chosen)) {
+-                    .matched => {},
++                    .matched => params_seen += 1,
+                     .part => return .incomplete,
+-                    .no => return if (std.mem.startsWith(u8, sp.invoke_close, prest)) .incomplete else .malformed,
++                    .no => {
++                        const locked = if (chosen) |cp| cp.open else null;
++                        switch (abortedParamEnd(text, pos, sp, locked)) {
++                            .skip => |next| {
++                                skipped_orphan = true;
++                                pos = next;
++                                continue;
++                            },
++                            .wait => return .incomplete,
++                            .no => return if (std.mem.startsWith(u8, sp.invoke_close, prest)) .incomplete else .malformed,
++                        }
++                    },
+                 }
+                 const pair = chosen.?;
+                 const ns = pos + pair.open.len;
+@@ -376,15 +420,27 @@ pub fn calls(a: Allocator, block: []const u8, sp: *const Spelling) Error![]Call
+         const invoke_name = reply_text.pyStrip(block[name_start..q]);
+         pos = q + 2;
+         const arguments = try json.newObject(a);
++        var skipped_orphan = false;
+         while (true) {
+             pos = skipSpace(block, pos);
+             if (pos >= block.len) return error.Invalid;
+             const rest = block[pos..];
+             if (std.mem.startsWith(u8, rest, sp.invoke_close)) {
++                if (skipped_orphan and arguments.count() == 0) return error.Invalid;
+                 pos += sp.invoke_close.len;
+                 break;
+             }
+-            if (matchParamOpen(rest, sp, &chosen) != .matched) return error.Invalid;
++            if (matchParamOpen(rest, sp, &chosen) != .matched) {
++                const locked = if (chosen) |cp| cp.open else null;
++                switch (abortedParamEnd(block, pos, sp, locked)) {
++                    .skip => |next| {
++                        skipped_orphan = true;
++                        pos = next;
++                        continue;
++                    },
++                    else => return error.Invalid,
++                }
++            }
+             const pair = chosen.?;
+             const ns = pos + pair.open.len;
+             const nq = std.mem.indexOfScalarPos(u8, block, ns, '"') orelse return error.Invalid;
+diff --git a/zig/src/server/tool_dsml_reply_test.zig b/zig/src/server/tool_dsml_reply_test.zig
+index 4a998bd55..d579eac5a 100644
+--- a/zig/src/server/tool_dsml_reply_test.zig
++++ b/zig/src/server/tool_dsml_reply_test.zig
+@@ -345,3 +345,23 @@ test "DSML string argument containing nested DSML markup and malformed opener pa
+     try std.testing.expectEqual(@as(usize, 0), seen_m[0].calls);
+     try std.testing.expectEqualStrings("stop", seen_m[0].finish);
+ }
++
++test "DSML recovers invoke when aborted orphan parameter opener precedes valid parameters (0121)" {
++    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
++    defer arena.deinit();
++    const a = arena.allocator();
++    const body = try chatBody(a, t.tools_text, ",\"max_tokens\":2000");
++    const sp = &spellings[1];
++    const orphan = "<\u{ff5c}DSML\u{ff5c} parameter name<|/dev/null> ";
++    const inv = try std.mem.concat(a, u8, &.{
++        sp.invoke_open, "lookup\">", orphan,
++        sp.param_open, "q\" string=\"true\">ok", sp.param_close,
++        sp.invoke_close,
++    });
++    const seen = try both(a, try t.block(a, sp, &.{inv}), body, false);
++    try std.testing.expectEqual(@as(usize, 1), seen[0].calls);
++    try std.testing.expectEqualStrings("{\"q\":\"ok\"}", seen[0].args);
++    try std.testing.expectEqualStrings("tool_calls", seen[0].finish);
++    try std.testing.expectEqualStrings("{\"q\":\"ok\"}", seen[1].args);
++    try std.testing.expectEqualStrings("tool_calls", seen[1].finish);
++}
+diff --git a/zig/src/server/tool_dsml_stream.zig b/zig/src/server/tool_dsml_stream.zig
+index b02046b10..07d71d49f 100644
+--- a/zig/src/server/tool_dsml_stream.zig
++++ b/zig/src/server/tool_dsml_stream.zig
+@@ -39,6 +39,7 @@ pub const Dsml = struct {
+     flushed: bool = false, // true once deltas from this block were already flushed on an earlier chunk
+     index_start: i64 = -1,
+     streamed_start: bool = false,
++    skipped_orphan: bool = false,
+ };
+ 
+ /// The reply's ``text`` so far: the deltas the open DSML block adds, and what the Streamer should do next.
+@@ -105,6 +106,7 @@ fn name(s: anytype, text: []const u8, out: *std.ArrayList(Value)) Allocator.Erro
+     try s.begin(d.name, out);
+     d.sent += 1;
+     d.at = at + 2;
++    d.skipped_orphan = false;
+     d.stage = .params;
+     return .more;
+ }
+@@ -115,6 +117,7 @@ fn params(s: anytype, text: []const u8, out: *std.ArrayList(Value)) Allocator.Er
+     const i = word(text, &d.at) orelse return .wait;
+     const close = tagAt(text, i, d.sp.invoke_close);
+     if (close == .whole) {
++        if (d.skipped_orphan and !s.args_open) return .rejected;
+         try send(s, out, if (s.args_open) "}" else "{}");
+         d.at = i + d.sp.invoke_close.len;
+         d.stage = .invokes;
+@@ -128,7 +131,16 @@ fn params(s: anytype, text: []const u8, out: *std.ArrayList(Value)) Allocator.Er
+             d.stage = .key;
+             return .more;
+         }
+-        return if (param == .part or close == .part) .wait else .rejected;
++        if (param == .part or close == .part) return .wait;
++        switch (tool_dsml.abortedParamEnd(text, i, d.sp, p_open)) {
++            .skip => |next| {
++                d.skipped_orphan = true;
++                d.at = next;
++                return .more;
++            },
++            .wait => return .wait,
++            .no => return .rejected,
++        }
+     }
+     const primary = tagAt(text, i, d.sp.param_open);
+     if (primary == .whole) {
+@@ -151,7 +163,16 @@ fn params(s: anytype, text: []const u8, out: *std.ArrayList(Value)) Allocator.Er
+         }
+         if (alt == .part) return .wait;
+     }
+-    return if (primary == .part or close == .part) .wait else .rejected;
++    if (primary == .part or close == .part) return .wait;
++    switch (tool_dsml.abortedParamEnd(text, i, d.sp, null)) {
++        .skip => |next| {
++            d.skipped_orphan = true;
++            d.at = next;
++            return .more;
++        },
++        .wait => return .wait,
++        .no => return .rejected,
++    }
+ }
+ 
+ /// A parameter's key: the bytes to the first quote, then its ``string`` flag; its JSON key goes out.
+-- 
+2.43.0
+

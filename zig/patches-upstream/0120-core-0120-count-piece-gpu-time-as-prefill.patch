@@ -1,11 +1,8 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: hackenschere <118071223+hackenschere@users.noreply.github.com>
-Date: Sun, 20 Dec 2026 08:27:02 +0100
-Subject: [PATCH] core: 0119 count a prefill piece's GPU time as prefill time
+From 619310f0ba69d92792fdb1bdbee931e54bd4156a Mon Sep 17 00:00:00 2001
+From: MiaAI-Lab <MiaAI-Lab@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 01:54:09 +0200
+Subject: [PATCH] 0120-core-0120-count-piece-gpu-time-as-prefill
 
-A piece returns after its launches, and the round took t1 right then. The decode step waited for the piece, so the piece's GPU time was counted as decode time. The fair-share debt hardly built up, and a piece could run after every decode step.
-
-Wait for the stream after the pieces when something decodes (Rounds.sync), then take t1. Only rank 0 waits; the other ranks follow its plan.
 ---
  zig/src/core/lane_rounds.zig                 |   9 ++
  zig/src/core/lane_rounds_test.zig            | 127 +++++++++++++++++++
@@ -14,11 +11,11 @@ Wait for the stream after the pieces when something decodes (Rounds.sync), then 
  4 files changed, 163 insertions(+), 1 deletion(-)
 
 diff --git a/zig/src/core/lane_rounds.zig b/zig/src/core/lane_rounds.zig
-index 63802e3a4..9756e33e6 100644
+index c3ba3dc9c..f6f459ae5 100644
 --- a/zig/src/core/lane_rounds.zig
 +++ b/zig/src/core/lane_rounds.zig
-@@ -55,6 +55,9 @@ pub const Rounds = struct {
-         leaving: ?*const fn (ctx: *anyopaque, key: usize) ?u64 = null,
+@@ -52,6 +52,9 @@ pub const Rounds = struct {
+         left: *const fn (ctx: *anyopaque, key: usize) void,
          /// After the round: the pieces' seconds and the decode round's (finals included).
          after: *const fn (ctx: *anyopaque, piece_s: f64, decode_s: f64) void,
 +        /// Wait for the backend's stream to finish the round's pieces when decoders are active (null: none),
@@ -27,7 +24,7 @@ index 63802e3a4..9756e33e6 100644
      };
  };
  
-@@ -180,6 +183,12 @@ fn round(h: *LaneHost, rd: Rounds) bool {
+@@ -177,6 +180,12 @@ fn round(h: *LaneHost, rd: Rounds) bool {
              dropPiece(h, job, h.words(e));
          };
      }
@@ -176,10 +173,10 @@ index 68c17235a..91e639788 100644
 +    try std.testing.expectEqual(@as(usize, 12), b2.tokens);
 +}
 diff --git a/zig/src/core/lanes/fake.zig b/zig/src/core/lanes/fake.zig
-index 24bb527f1..83c4771fe 100644
+index 85f12cd91..61c22f2f8 100644
 --- a/zig/src/core/lanes/fake.zig
 +++ b/zig/src/core/lanes/fake.zig
-@@ -95,6 +95,10 @@ pub const Fake = struct {
+@@ -94,6 +94,10 @@ pub const Fake = struct {
      image_words: bool = false, // an image row feeds a word of its image's identity, as a tower's row would
      image_rows: usize = 0, // image rows fed (`image_words`): the rows a tower had to make
      gpu_charge: ?f64 = null, // each verify and step charges its streams this many GPU seconds, as a timed backend does
@@ -190,8 +187,8 @@ index 24bb527f1..83c4771fe 100644
      head_accepts: ?usize = null, // head drafts a round right before one wrong (null: one in five wrong)
      keep_calls: usize = 0, // backend keep calls, including fully accepted lone windows when opted in
      full_keeps: usize = 0, // of those, windows kept whole (every row accepted): main never makes these
-@@ -198,6 +202,20 @@ pub const Fake = struct {
-         if (start == end and snapshot) try x.kept_at.append(x.gpa, start);
+@@ -196,6 +200,20 @@ pub const Fake = struct {
+         if (h.items.len != start or end + 1 > s.prompt_len) return error.PositionMismatch;
          for (start..end) |at| try h.append(x.gpa, x.word(s, at));
          x.pieces_run += 1;
 +        if (x.piece_wait_ms > 0) x.pending_piece_ms += x.piece_wait_ms;
@@ -211,7 +208,7 @@ index 24bb527f1..83c4771fe 100644
      }
  
      fn finish(ptr: *anyopaque, s: *Stream) anyerror!void {
-@@ -443,6 +461,7 @@ pub const Fake = struct {
+@@ -441,6 +459,7 @@ pub const Fake = struct {
  
      fn read(ptr: *anyopaque, handle: u64) anyerror!u32 {
          const x = self(ptr);
@@ -219,7 +216,7 @@ index 24bb527f1..83c4771fe 100644
          x.ringFree(handle);
          if (x.fail_read == handle) return error.GpuFailed;
          return x.drawn.items[handle];
-@@ -450,6 +469,7 @@ pub const Fake = struct {
+@@ -448,6 +467,7 @@ pub const Fake = struct {
  
      fn verify(ptr: *anyopaque, windows: []const be.Window, out: []be.Verified) anyerror!void {
          const x = self(ptr);
@@ -228,19 +225,19 @@ index 24bb527f1..83c4771fe 100644
          if (x.fail_round == x.rounds) return error.GpuFailed;
          x.last_rows = 0;
 diff --git a/zig/src/families/deepseek_v41/sched_host.zig b/zig/src/families/deepseek_v41/sched_host.zig
-index 39e4bc4a7..14e7d235b 100644
+index ba3afacad..8cdd5d76d 100644
 --- a/zig/src/families/deepseek_v41/sched_host.zig
 +++ b/zig/src/families/deepseek_v41/sched_host.zig
-@@ -61,7 +61,7 @@ pub const SchedHost = struct {
+@@ -58,7 +58,7 @@ pub const SchedHost = struct {
      }
  
      pub fn rounds(h: *SchedHost) api.Rounds {
--        return .{ .ctx = h, .vtable = &.{ .begin_admit = beginAdmit, .admit = admit, .admitted = admitted, .arm = arm, .began = began, .plan = plan, .left = left, .leaving = leaving, .after = after } };
-+        return .{ .ctx = h, .vtable = &.{ .begin_admit = beginAdmit, .admit = admit, .admitted = admitted, .arm = arm, .began = began, .plan = plan, .left = left, .leaving = leaving, .after = after, .sync = sync } };
+-        return .{ .ctx = h, .vtable = &.{ .begin_admit = beginAdmit, .admit = admit, .admitted = admitted, .arm = arm, .began = began, .plan = plan, .left = left, .after = after } };
++        return .{ .ctx = h, .vtable = &.{ .begin_admit = beginAdmit, .admit = admit, .admitted = admitted, .arm = arm, .began = began, .plan = plan, .left = left, .after = after, .sync = sync } };
      }
  
      pub fn describe(h: *const SchedHost, buf: []u8) []const u8 {
-@@ -221,6 +221,12 @@ pub const SchedHost = struct {
+@@ -209,6 +209,12 @@ pub const SchedHost = struct {
      fn after(ctx: *anyopaque, piece_s: f64, decode_s: f64) void {
          self(ctx).p.after(piece_s, decode_s);
      }
@@ -254,4 +251,5 @@ index 39e4bc4a7..14e7d235b 100644
  
  fn flag(name: [:0]const u8) !bool {
 -- 
-2.0
+2.43.0
+

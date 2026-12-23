@@ -1,29 +1,20 @@
-Subject: [PATCH] sessions: 0119 keep failed-restore cleanup and slot growth within their owners
-
-Backport of upstream ashhart/TensorFold#9830 (commit f755c9b97fd4,
-CHANGELOG.md omitted):
-
-1. Replace raw-id drop/forget after a failed lockstep session restore in
-   sessions_gpu.zig with Store.forgetDamaged(id, want), resolving the
-   damaged entry by logical (pos, key) identity so a rank whose session
-   index has diverged never drops or forgets an unrelated live entry at id.
-2. In pool.zig Slot.ensure, only advance s.over after page allocation
-   succeeds and check the full overage reservation before mutating slot
-   state, so a refused growth leaves overage unchanged.
-3. Add the two upstream regressions in store_failure_test.zig.
+From b91ada87225214cdd1fbde2f3138580dccd1d858 Mon Sep 17 00:00:00 2001
+From: MiaAI-Lab <MiaAI-Lab@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 01:54:09 +0200
+Subject: [PATCH] 0119-sessions-0119-forget-damaged-and-slot-growth
 
 ---
- zig/src/families/deepseek_v41/sessions_gpu.zig |  5 +---
- zig/src/sessions/pool.zig                      | 35 +++++++++++++++++++++++--
- zig/src/sessions/store.zig                     | 13 ++++++++++
- zig/src/sessions/store_failure_test.zig        | 30 ++++++++++++++++++++++
+ .../families/deepseek_v41/sessions_gpu.zig    |  5 +--
+ zig/src/sessions/pool.zig                     | 35 +++++++++++++++++--
+ zig/src/sessions/store.zig                    | 13 +++++++
+ zig/src/sessions/store_failure_test.zig       | 30 ++++++++++++++++
  4 files changed, 77 insertions(+), 6 deletions(-)
 
 diff --git a/zig/src/families/deepseek_v41/sessions_gpu.zig b/zig/src/families/deepseek_v41/sessions_gpu.zig
-index 7fd6f2389..6e602a16c 100644
+index cabd079cd..25d78d2e6 100644
 --- a/zig/src/families/deepseek_v41/sessions_gpu.zig
 +++ b/zig/src/families/deepseek_v41/sessions_gpu.zig
-@@ -541,10 +541,7 @@ pub const Sessions = struct {
+@@ -531,10 +531,7 @@ pub const Sessions = struct {
              s.hist[s.cur()].clearRetainingCapacity();
              s.ds_valid[s.cur()] = 0;
              // a cache miss from here: the entry out of RAM and its file deleted, on every rank alike
@@ -97,10 +88,10 @@ index 85ee2c48c..2d43203e3 100644
      var p = try Pool.init(std.testing.allocator, .{ .families = &.{}, .page = 64 }, 1024, 1, 0);
      defer p.deinit();
 diff --git a/zig/src/sessions/store.zig b/zig/src/sessions/store.zig
-index 6c0bac3a4..c7a442b30 100644
+index 40004b88e..7434d7410 100644
 --- a/zig/src/sessions/store.zig
 +++ b/zig/src/sessions/store.zig
-@@ -428,6 +428,19 @@ pub const Store = struct {
+@@ -427,6 +427,19 @@ pub const Store = struct {
          s.stats.drops += 1;
      }
  
@@ -117,9 +108,9 @@ index 6c0bac3a4..c7a442b30 100644
 +        if (s.index.get(tid).live) try s.forget(tid);
 +    }
 +
-     /// A rolling checkpoint (TF_DSV41_PREFILL_SAVE_ROWS): a prompt snapshot taken on a multiple of the interval.
-     pub const Checkpoint = struct { id: u32, key: Digest, pos: u64 };
- 
+     /// Lets go of a RAM entry: dropped when covered, parked if the tier takes it, else dropped; returns a started park.
+     pub fn evict(s: *Store, id: u32) !?*Job {
+         const e = s.index.get(id);
 diff --git a/zig/src/sessions/store_failure_test.zig b/zig/src/sessions/store_failure_test.zig
 index 673334413..9d4812d46 100644
 --- a/zig/src/sessions/store_failure_test.zig
@@ -158,3 +149,6 @@ index 673334413..9d4812d46 100644
 +    try s.forgetDamaged(hit_b.id, want_a);
 +    try std.testing.expect(s.entry(hit_b.id).live and s.entry(hit_b.id).ram);
 +}
+-- 
+2.43.0
+

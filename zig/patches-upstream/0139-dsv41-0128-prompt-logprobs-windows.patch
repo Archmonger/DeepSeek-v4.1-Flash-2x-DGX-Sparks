@@ -3,18 +3,17 @@ From: Mark Bakhit <16909269+Archmonger@users.noreply.github.com>
 Date: Sat, 19 Dec 2026 22:06:58 -0800
 Subject: [PATCH] dsv41: prompt_logprobs: score the prompt in decode windows
  from row 0
-
 ---
- .../families/deepseek_v41/batch_target.zig    |  2 +-
- zig/src/families/deepseek_v41/draft/iface.zig |  1 +
- zig/src/families/deepseek_v41/draft/lanes.zig | 63 +++++++++++++++++--
- zig/src/families/deepseek_v41/logprob_gpu.zig |  6 ++
- .../families/deepseek_v41/serve_engine.zig    |  1 +
- zig/src/families/deepseek_v41/target.zig      |  2 +-
+ zig/src/families/deepseek_v41/batch_target.zig |  2 +-
+ zig/src/families/deepseek_v41/draft/iface.zig  |  1 +
+ zig/src/families/deepseek_v41/draft/lanes.zig  | 63 ++++++++++++++++++++++++--
+ zig/src/families/deepseek_v41/logprob_gpu.zig  |  6 +++
+ zig/src/families/deepseek_v41/serve_engine.zig |  1 +
+ zig/src/families/deepseek_v41/target.zig       |  2 +-
  6 files changed, 68 insertions(+), 7 deletions(-)
 
 diff --git a/zig/src/families/deepseek_v41/batch_target.zig b/zig/src/families/deepseek_v41/batch_target.zig
-index a2fac0ccc8..4c16c15ffc 100644
+index a2fac0ccc..4c16c15ff 100644
 --- a/zig/src/families/deepseek_v41/batch_target.zig
 +++ b/zig/src/families/deepseek_v41/batch_target.zig
 @@ -73,7 +73,7 @@ pub fn targetWindow(b: *Batch, segments: []const iface.Segment, choices: [][]u32
@@ -27,7 +26,7 @@ index a2fac0ccc8..4c16c15ffc 100644
          }
      }
 diff --git a/zig/src/families/deepseek_v41/draft/iface.zig b/zig/src/families/deepseek_v41/draft/iface.zig
-index 3eb1d42f39..3f281a18a9 100644
+index 0f7da87da..a2edea645 100644
 --- a/zig/src/families/deepseek_v41/draft/iface.zig
 +++ b/zig/src/families/deepseek_v41/draft/iface.zig
 @@ -27,6 +27,7 @@ pub const Segment = struct {
@@ -39,7 +38,7 @@ index 3eb1d42f39..3f281a18a9 100644
  };
  
 diff --git a/zig/src/families/deepseek_v41/draft/lanes.zig b/zig/src/families/deepseek_v41/draft/lanes.zig
-index 83b4aba4e7..9a84390fe7 100644
+index 0bbe5ad93..630ddb118 100644
 --- a/zig/src/families/deepseek_v41/draft/lanes.zig
 +++ b/zig/src/families/deepseek_v41/draft/lanes.zig
 @@ -40,6 +40,7 @@ pub const St = struct {
@@ -158,7 +157,7 @@ index 83b4aba4e7..9a84390fe7 100644
          const ids = s.prompt();
          try x.target.firstMask(st.slot, try first_mask.take(x, st, s));
 diff --git a/zig/src/families/deepseek_v41/logprob_gpu.zig b/zig/src/families/deepseek_v41/logprob_gpu.zig
-index 9ede4223c0..026a98b0b1 100644
+index 9ede4223c..026a98b0b 100644
 --- a/zig/src/families/deepseek_v41/logprob_gpu.zig
 +++ b/zig/src/families/deepseek_v41/logprob_gpu.zig
 @@ -59,6 +59,12 @@ pub fn capture(f: *Forward, row0: u32, n: usize) !void {
@@ -175,7 +174,7 @@ index 9ede4223c0..026a98b0b1 100644
      if (out.len != picks.len) return error.LogprobRow;
      for (picks, out, start..) |pick, *row, r| row.* = try f.logprobs.captured.row(r, pick, k);
 diff --git a/zig/src/families/deepseek_v41/serve_engine.zig b/zig/src/families/deepseek_v41/serve_engine.zig
-index 457a46e309..d2171ef8de 100644
+index 457a46e30..d2171ef8d 100644
 --- a/zig/src/families/deepseek_v41/serve_engine.zig
 +++ b/zig/src/families/deepseek_v41/serve_engine.zig
 @@ -167,6 +167,7 @@ pub const Served = struct {
@@ -187,10 +186,10 @@ index 457a46e309..d2171ef8de 100644
          if (@import("sys").environment.rawText("TF_DSV41_VISION_ADDR")) |raw_va| {
              const vs_mod = @import("vision_sidecar.zig");
 diff --git a/zig/src/families/deepseek_v41/target.zig b/zig/src/families/deepseek_v41/target.zig
-index da1a5f9014..3512f50787 100644
+index e231c0dc0..934b73961 100644
 --- a/zig/src/families/deepseek_v41/target.zig
 +++ b/zig/src/families/deepseek_v41/target.zig
-@@ -677,7 +677,7 @@ pub const GpuTarget = struct {
+@@ -690,7 +690,7 @@ pub const GpuTarget = struct {
          try t.f.window(s.tokens);
          if (s.logprobs != null) try lp.capture(t.f, 0, s.tokens.len);
          if (keyed) |smp| try t.sampler.?.choose(0, @intCast(s.tokens.len), smp, s.draws, choices[0][0..s.tokens.len]) else try t.f.greedy(choices[0][0..s.tokens.len]);
@@ -199,6 +198,3 @@ index da1a5f9014..3512f50787 100644
      }
  
      /// The slot's pending window (a chain window never kept), if any.
--- 
-2.56.1
-

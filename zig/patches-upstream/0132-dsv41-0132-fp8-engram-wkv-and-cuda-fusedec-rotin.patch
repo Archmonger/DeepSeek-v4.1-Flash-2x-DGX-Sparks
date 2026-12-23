@@ -1,36 +1,43 @@
+From 36aa8f3521bccd206e036978d03071c95f2085cb Mon Sep 17 00:00:00 2001
+From: MiaAI-Lab <MiaAI-Lab@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 01:54:43 +0200
+Subject: [PATCH] 0132-dsv41-0132-fp8-engram-wkv-and-cuda-fusedec-rotin
+
 ---
- zig/kernels/cuda/deepseek_v41/engram_fp8.cuh       | 626 +++++++++++++++++++++
- zig/kernels/cuda/deepseek_v41/glue.cu              | 291 ++++++++++
- zig/kernels/cuda/deepseek_v41/router_gemv.cu       |   2 +
- zig/kernels/cuda/deepseek_v41/router_glue.cu       | 143 +++--
- zig/kernels/cuda/exl3_block/exl3_experts.cu        |  84 ++-
- zig/kernels/cuda/exl3_block/x3seg.cu               | 197 ++++++-
- zig/src/core/contract/dsv41_1214_records.zig       |   1 +
- zig/src/cuda/exl3_block_exl3.zig                   |   2 +-
- zig/src/families/deepseek_v41/block.zig            |   3 +
- zig/src/families/deepseek_v41/block_moe.zig        |  31 +-
- zig/src/families/deepseek_v41/block_prefetch.zig   |   7 +-
- .../families/deepseek_v41/block_prefill_moe.zig    |  31 +-
- zig/src/families/deepseek_v41/catalog_geometry.zig |   1 +
- zig/src/families/deepseek_v41/cuda_model.zig       |   6 +-
- zig/src/families/deepseek_v41/cuda_weights.zig     |  60 +-
- .../families/deepseek_v41/env_validate_test.zig    |   2 +-
- zig/src/families/deepseek_v41/float_linear.zig     |  51 +-
- zig/src/families/deepseek_v41/kernels.zig          |   1 +
- zig/src/families/deepseek_v41/kernels_glue_ops.zig |  24 +
- zig/src/families/deepseek_v41/kernels_ops.zig      | 163 ++++++
- zig/src/families/deepseek_v41/kernels_replay.zig   |  10 +-
- .../families/deepseek_v41/kernels_replay_ops.zig   |  30 +
- .../families/deepseek_v41/launch_bounds_test.zig   |   2 +-
- zig/src/families/deepseek_v41/multi_test.zig       |  53 ++
- zig/src/families/deepseek_v41/plain_blas.zig       |   4 +-
- zig/src/families/deepseek_v41/serve_knobs.zig      |  10 +
- .../families/deepseek_v41/serve_knobs_apply.zig    |   3 +
- zig/src/platform/environment_dsv41_rules.zig       |   2 +
+ zig/kernels/cuda/deepseek_v41/engram_fp8.cuh  | 626 ++++++++++++++++++
+ zig/kernels/cuda/deepseek_v41/glue.cu         | 291 ++++++++
+ zig/kernels/cuda/deepseek_v41/router_gemv.cu  |   2 +
+ zig/kernels/cuda/deepseek_v41/router_glue.cu  | 143 ++--
+ zig/kernels/cuda/exl3_block/exl3_experts.cu   |  84 ++-
+ zig/kernels/cuda/exl3_block/x3seg.cu          | 197 +++++-
+ zig/src/core/contract/dsv41_1214_records.zig  |   1 +
+ zig/src/cuda/exl3_block_exl3.zig              |   2 +-
+ zig/src/families/deepseek_v41/block.zig       |   3 +
+ zig/src/families/deepseek_v41/block_moe.zig   |  31 +-
+ .../families/deepseek_v41/block_prefetch.zig  |   7 +-
+ .../deepseek_v41/block_prefill_moe.zig        |  31 +-
+ .../deepseek_v41/catalog_geometry.zig         |   1 +
+ zig/src/families/deepseek_v41/cuda_model.zig  |   6 +-
+ .../families/deepseek_v41/cuda_weights.zig    |  60 +-
+ .../deepseek_v41/env_validate_test.zig        |   2 +-
+ .../families/deepseek_v41/float_linear.zig    |  51 +-
+ zig/src/families/deepseek_v41/kernels.zig     |   1 +
+ .../deepseek_v41/kernels_glue_ops.zig         |  24 +
+ zig/src/families/deepseek_v41/kernels_ops.zig | 163 +++++
+ .../families/deepseek_v41/kernels_replay.zig  |  10 +-
+ .../deepseek_v41/kernels_replay_ops.zig       |  30 +
+ .../deepseek_v41/launch_bounds_test.zig       |   2 +-
+ zig/src/families/deepseek_v41/multi_test.zig  |  53 ++
+ zig/src/families/deepseek_v41/plain_blas.zig  |   4 +-
+ zig/src/families/deepseek_v41/serve_knobs.zig |  10 +
+ .../deepseek_v41/serve_knobs_apply.zig        |   3 +
+ zig/src/platform/environment_dsv41_rules.zig  |   2 +
  28 files changed, 1723 insertions(+), 117 deletions(-)
+ create mode 100644 zig/kernels/cuda/deepseek_v41/engram_fp8.cuh
+
 diff --git a/zig/kernels/cuda/deepseek_v41/engram_fp8.cuh b/zig/kernels/cuda/deepseek_v41/engram_fp8.cuh
 new file mode 100644
-index 0000000000000000000000000000000000000000..51fa019e25504b4db2279e2494034fbbd20bb1df
+index 000000000..51fa019e2
 --- /dev/null
 +++ b/zig/kernels/cuda/deepseek_v41/engram_fp8.cuh
 @@ -0,0 +1,626 @@
@@ -661,7 +668,7 @@ index 0000000000000000000000000000000000000000..51fa019e25504b4db2279e2494034fbb
 +    dsv41_engram_fp8::qmma_body<dsv41_engram_fp8::QmmaBig>(p);
 +}
 diff --git a/zig/kernels/cuda/deepseek_v41/glue.cu b/zig/kernels/cuda/deepseek_v41/glue.cu
-index 434ac36f8aba4023fbaa81282fb01f49f79576c8..0cde01a5dfd9ac6afae7b588f9a1abc162d4f2ee 100644
+index 434ac36f8..0cde01a5d 100644
 --- a/zig/kernels/cuda/deepseek_v41/glue.cu
 +++ b/zig/kernels/cuda/deepseek_v41/glue.cu
 @@ -1090,4 +1090,295 @@ dsv41_image_merge(const unsigned short* __restrict__ pi, const unsigned short* _
@@ -961,17 +968,17 @@ index 434ac36f8aba4023fbaa81282fb01f49f79576c8..0cde01a5dfd9ac6afae7b588f9a1abc1
 +}
  }  // namespace dsv41_glue
 diff --git a/zig/kernels/cuda/deepseek_v41/router_gemv.cu b/zig/kernels/cuda/deepseek_v41/router_gemv.cu
-index 18a612217f229815cfa2fd18a46168100e47dd0a..e585123089acb2d06c70e2f826740cadd60e13ad 100644
+index e1e1ee192..c301fc485 100644
 --- a/zig/kernels/cuda/deepseek_v41/router_gemv.cu
 +++ b/zig/kernels/cuda/deepseek_v41/router_gemv.cu
-@@ -558,3 +558,5 @@ template __global__ void dsv41_rg::narrow_kernel<6, 8>(const dsv41_rg::Args);
- template __global__ void dsv41_rg::narrow_kernel<9, 2>(const dsv41_rg::Args);
- template __global__ void dsv41_rg::narrow_kernel<10, 2>(const dsv41_rg::Args);
- template __global__ void dsv41_rg::narrow_kernel<12, 2>(const dsv41_rg::Args);
+@@ -576,3 +576,5 @@ tf_dsv41_router_select_logits(const dsv41_rg::Args a) {
+         dsv41_rg::prune_pass(a.prune, a.K, a.kit, prot, pk, wt, psh);
+     }
+ }
 +
 +#include "engram_fp8.cuh"
 diff --git a/zig/kernels/cuda/deepseek_v41/router_glue.cu b/zig/kernels/cuda/deepseek_v41/router_glue.cu
-index 4c0c301e7f3179932c0236c35a0607ff6e16a1b0..956ca91ff063f39936ac69d931ca9035babea303 100644
+index 4c0c301e7..956ca91ff 100644
 --- a/zig/kernels/cuda/deepseek_v41/router_glue.cu
 +++ b/zig/kernels/cuda/deepseek_v41/router_glue.cu
 @@ -11,6 +11,43 @@ constexpr int MAX_E = 512;
@@ -1153,7 +1160,7 @@ index 4c0c301e7f3179932c0236c35a0607ff6e16a1b0..956ca91ff063f39936ac69d931ca9035
 +    }
  }
 diff --git a/zig/kernels/cuda/exl3_block/exl3_experts.cu b/zig/kernels/cuda/exl3_block/exl3_experts.cu
-index bec1eb10cd3c4d7d061ecf91499ecdf7dd386df1..a1f90219fe01bd7b2da917fb7be758e8cec55a46 100644
+index bec1eb10c..a1f90219f 100644
 --- a/zig/kernels/cuda/exl3_block/exl3_experts.cu
 +++ b/zig/kernels/cuda/exl3_block/exl3_experts.cu
 @@ -95,49 +95,97 @@ template <typename T> __device__ __forceinline__ float to_f(T v);
@@ -1273,7 +1280,7 @@ index bec1eb10cd3c4d7d061ecf91499ecdf7dd386df1..a1f90219fe01bd7b2da917fb7be758e8
  }
  
 diff --git a/zig/kernels/cuda/exl3_block/x3seg.cu b/zig/kernels/cuda/exl3_block/x3seg.cu
-index 431c57b8c30a75606d4e9b796d10b1a4def0511f..6d9f26fb79e566ea8e3a97efb39d6af4a0faccaa 100644
+index 431c57b8c..6d9f26fb7 100644
 --- a/zig/kernels/cuda/exl3_block/x3seg.cu
 +++ b/zig/kernels/cuda/exl3_block/x3seg.cu
 @@ -70,6 +70,100 @@ __device__ __forceinline__ void finish(float (&v)[4], int lane, const half* svh,
@@ -1534,7 +1541,7 @@ index 431c57b8c30a75606d4e9b796d10b1a4def0511f..6d9f26fb79e566ea8e3a97efb39d6af4
  
  // upstream's linear_kernel<K2, CB, WK> at its segment's (nb, split, NB); MINB bounds registers only, never values
 diff --git a/zig/src/core/contract/dsv41_1214_records.zig b/zig/src/core/contract/dsv41_1214_records.zig
-index 1d26f8d52fbb6ec56577088d842a4e9217be041b..8543d47a5389ad4c9626128bb750100d722d65b8 100644
+index 1d26f8d52..8543d47a5 100644
 --- a/zig/src/core/contract/dsv41_1214_records.zig
 +++ b/zig/src/core/contract/dsv41_1214_records.zig
 @@ -51,6 +51,7 @@ const entries = [_]Entry{
@@ -1546,10 +1553,10 @@ index 1d26f8d52fbb6ec56577088d842a4e9217be041b..8543d47a5389ad4c9626128bb750100d
      entry("dsv41_pfdense_k10", "tf_exl3_pfd_rot_quant_e4m3", 256, 32768, 1, false, 32, 128, 256),
      entry("dsv41_pfdense_k10", "tf_exl3_pfd_fp8_k10", 256, 43008, 1, true, 126, 0, 256),
 diff --git a/zig/src/cuda/exl3_block_exl3.zig b/zig/src/cuda/exl3_block_exl3.zig
-index d651e96c6f16d7c4321b0d8cdf5533712bf55c71..c94e9cb104b7a1fb7975ab895d1f14a104f86c78 100644
+index 9defd8d20..f85b3f1d3 100644
 --- a/zig/src/cuda/exl3_block_exl3.zig
 +++ b/zig/src/cuda/exl3_block_exl3.zig
-@@ -399,7 +399,7 @@ pub const Ops = struct {
+@@ -413,7 +413,7 @@ pub const Ops = struct {
          a.add(int(x_stride));
          for ([_]u64{ pick, suh0, suh1, out0, out1, uids, ucount, members }) |v| a.add(v);
          for ([_]usize{ rows, K, slots, E, maxm }) |v| a.add(int(v));
@@ -1559,7 +1566,7 @@ index d651e96c6f16d7c4321b0d8cdf5533712bf55c71..c94e9cb104b7a1fb7975ab895d1f14a1
      }
  
 diff --git a/zig/src/families/deepseek_v41/block.zig b/zig/src/families/deepseek_v41/block.zig
-index 724ec17bcb65eb640c356f02fe44aeab4e384f60..0842b7402851e99f8ef018abba0ec1a449e89926 100644
+index 96ec540bc..0a4972060 100644
 --- a/zig/src/families/deepseek_v41/block.zig
 +++ b/zig/src/families/deepseek_v41/block.zig
 @@ -88,6 +88,7 @@ pub const Options = struct {
@@ -1570,7 +1577,7 @@ index 724ec17bcb65eb640c356f02fe44aeab4e384f60..0842b7402851e99f8ef018abba0ec1a4
      sms: i64 = 188,
      /// TF_DSV41_EXPERT_TOPP (lossy). null: no pruning; the router's tail rounds kit weights and groups experts itself
      expert_topp: ?f64 = null,
-@@ -118,6 +119,8 @@ pub const Options = struct {
+@@ -120,6 +121,8 @@ pub const Options = struct {
      index_bound: bool = false,
      /// TF_DSV41_SHORT_IDX_SKIP (0050, default 1): skip decode indexer scoring/top-k when end <= ratio * index_topk
      short_idx_skip: bool = true,
@@ -1580,7 +1587,7 @@ index 724ec17bcb65eb640c356f02fe44aeab4e384f60..0842b7402851e99f8ef018abba0ec1a4
      r1: bool = false,
      /// TF_DSV41_ROUTER_GROUP_ROT: wide grouping and expert input rotation in one launch (default off).
 diff --git a/zig/src/families/deepseek_v41/block_moe.zig b/zig/src/families/deepseek_v41/block_moe.zig
-index a379114501bbafd7f5f0e430cee66a0e3dfd1901..6d1e8ce04a1e55bfb8c2a0a30442b6a34fda7050 100644
+index a37911450..6d1e8ce04 100644
 --- a/zig/src/families/deepseek_v41/block_moe.zig
 +++ b/zig/src/families/deepseek_v41/block_moe.zig
 @@ -375,16 +375,27 @@ pub fn engram(e: *E, L: u32) !void {
@@ -1622,7 +1629,7 @@ index a379114501bbafd7f5f0e430cee66a0e3dfd1901..6d1e8ce04a1e55bfb8c2a0a30442b6a3
  
  /// The final norm (mHC final) and this rank's head columns (fp32 logits).
 diff --git a/zig/src/families/deepseek_v41/block_prefetch.zig b/zig/src/families/deepseek_v41/block_prefetch.zig
-index aac694fcf635952990340f3d04d80206bc6afe86..921270928ebd6ae35aabf91b1e4c040abb909edf 100644
+index aac694fcf..921270928 100644
 --- a/zig/src/families/deepseek_v41/block_prefetch.zig
 +++ b/zig/src/families/deepseek_v41/block_prefetch.zig
 @@ -19,8 +19,13 @@ pub fn skipIndexFor(e: *const Emitter, L: u32) bool {
@@ -1641,10 +1648,10 @@ index aac694fcf635952990340f3d04d80206bc6afe86..921270928ebd6ae35aabf91b1e4c040a
          .{ .kind = .weight, .name = try e.fmt("{s}.suh", .{w}), .bytes = @intCast(2 * k) },
          .{ .kind = .weight, .name = try e.fmt("{s}.svh", .{w}), .bytes = @intCast(2 * n) },
 diff --git a/zig/src/families/deepseek_v41/block_prefill_moe.zig b/zig/src/families/deepseek_v41/block_prefill_moe.zig
-index 7efbff44f993ef359634fab1ff283e8c0a5c7ffa..6690c29c40b4c1982f57db7feb0759f129359bc4 100644
+index fd2f3fe0b..0f649cff8 100644
 --- a/zig/src/families/deepseek_v41/block_prefill_moe.zig
 +++ b/zig/src/families/deepseek_v41/block_prefill_moe.zig
-@@ -262,14 +262,25 @@ pub fn engram(s: *Seg, L: u32) !void {
+@@ -264,14 +264,25 @@ pub fn engram(s: *Seg, L: u32) !void {
      // image positions (TF_DSV41_IMAGES=native): the gate times vision.window's keep (0 there)
      const keep: ?Arg = if (e.o.image_keep) try e.buf("w.engram.keep", .{}, .f32, &.{n}) else null;
      if (keep) |k| try e.glue("image_keep", &.{k});
@@ -1681,7 +1688,7 @@ index 7efbff44f993ef359634fab1ff283e8c0a5c7ffa..6690c29c40b4c1982f57db7feb0759f1
 +    }
  }
 diff --git a/zig/src/families/deepseek_v41/catalog_geometry.zig b/zig/src/families/deepseek_v41/catalog_geometry.zig
-index 657b9a37959ba70f5d4cc5930761eda73017c468..14e5d9e8c6f06466b404c0aa2b1cfa41deb3ffc1 100644
+index 657b9a379..14e5d9e8c 100644
 --- a/zig/src/families/deepseek_v41/catalog_geometry.zig
 +++ b/zig/src/families/deepseek_v41/catalog_geometry.zig
 @@ -67,6 +67,7 @@ pub fn operators(f: dk.ops.Functions) void {
@@ -1693,7 +1700,7 @@ index 657b9a37959ba70f5d4cc5930761eda73017c468..14e5d9e8c6f06466b404c0aa2b1cfa41
  fn gm(f: dk.exl3.Gm) void {
      note(f.f, f.threads, f.smem, 1);
 diff --git a/zig/src/families/deepseek_v41/cuda_model.zig b/zig/src/families/deepseek_v41/cuda_model.zig
-index 970c2249d62ba6fd8d4ba0ae6ae929ddc9665369..67c0399d581cbc4370bba45e039be5f388ad8429 100644
+index 970c2249d..67c0399d5 100644
 --- a/zig/src/families/deepseek_v41/cuda_model.zig
 +++ b/zig/src/families/deepseek_v41/cuda_model.zig
 @@ -255,13 +255,17 @@ pub const Model = struct {
@@ -1724,7 +1731,7 @@ index 970c2249d62ba6fd8d4ba0ae6ae929ddc9665369..67c0399d581cbc4370bba45e039be5f3
          cuda_stage.configureForward(&m.f, backbone, o);
          // the rope tables cover the limit + a prefill segment (the assets' rope.bin)
 diff --git a/zig/src/families/deepseek_v41/cuda_weights.zig b/zig/src/families/deepseek_v41/cuda_weights.zig
-index 6dc8e7a0d6a7bb55cc96c2c7bd7c704575742f83..c1f191bea86f31411264f50c476b30bad8e92785 100644
+index 6dc8e7a0d..c1f191bea 100644
 --- a/zig/src/families/deepseek_v41/cuda_weights.zig
 +++ b/zig/src/families/deepseek_v41/cuda_weights.zig
 @@ -27,6 +27,8 @@ pub const Weights = struct {
@@ -1817,20 +1824,20 @@ index 6dc8e7a0d6a7bb55cc96c2c7bd7c704575742f83..c1f191bea86f31411264f50c476b30ba
                  const src = if (sl) |s| n.bytes[s.byte_lo .. s.byte_lo + s.byte_len] else n.bytes;
                  const chunk = std.mem.alignBackward(usize, @import("host_stage.zig").upload_chunk, 4);
 diff --git a/zig/src/families/deepseek_v41/env_validate_test.zig b/zig/src/families/deepseek_v41/env_validate_test.zig
-index 919d38fa5c96294ea8291dfb8f8bba049bb291ac..d9f1492b7907c544e1f07ddfa2d457c591eaa1f1 100644
+index b203dc5d1..4182666e8 100644
 --- a/zig/src/families/deepseek_v41/env_validate_test.zig
 +++ b/zig/src/families/deepseek_v41/env_validate_test.zig
 @@ -50,7 +50,7 @@ test "DeepSeek strict env: the shared table holds every runtime setting in its f
          try t.expect(std.mem.startsWith(u8, r.name, "TF_DSV41_") or std.mem.eql(u8, r.name, "TF_EXPERIMENTAL") or std.mem.eql(u8, r.name, "TF_TP_KERNEL_IMAGE") or std.mem.eql(u8, r.name, "TF_SESSIONS_DISK_URING"));
          counts[@backingInt(group(r))] += 1;
      };
--    try t.expectEqual([4]usize{ 125, 75, 45, 55 }, counts);
-+    try t.expectEqual([4]usize{ 127, 75, 45, 55 }, counts);
+-    try t.expectEqual([4]usize{ 130, 75, 45, 55 }, counts);
++    try t.expectEqual([4]usize{ 132, 75, 45, 55 }, counts);
      try t.expectEqual(e.Kind.path, e.rule("TF_DSV41_LAYER_HASH").kind);
  }
  
 diff --git a/zig/src/families/deepseek_v41/float_linear.zig b/zig/src/families/deepseek_v41/float_linear.zig
-index 99e22680d59e86b9c7030c64ea1de8e46bfa8e3b..90e6f329512574de28a7a0f5ceab86b40fc0f2ab 100644
+index 99e22680d..90e6f3295 100644
 --- a/zig/src/families/deepseek_v41/float_linear.zig
 +++ b/zig/src/families/deepseek_v41/float_linear.zig
 @@ -9,7 +9,15 @@ const Emitter = block.Emitter;
@@ -1903,10 +1910,10 @@ index 99e22680d59e86b9c7030c64ea1de8e46bfa8e3b..90e6f329512574de28a7a0f5ceab86b4
 +    try std.testing.expectEqualStrings("tf_dsv41_plain_bf16.gemm", e_bf16.out.items[0].name);
 +}
 diff --git a/zig/src/families/deepseek_v41/kernels.zig b/zig/src/families/deepseek_v41/kernels.zig
-index f80667a95dca5c1b4281a9bb3bf08a6de31a881a..c48abf8ab5967a4b2728fb2d0b82dc1630c82ab2 100644
+index 1793c7f03..a3fa31bab 100644
 --- a/zig/src/families/deepseek_v41/kernels.zig
 +++ b/zig/src/families/deepseek_v41/kernels.zig
-@@ -120,6 +120,7 @@ pub const Kernels = struct {
+@@ -128,6 +128,7 @@ pub const Kernels = struct {
          k.dense = try dense.Functions.resolve(k.mods[4], k.mods[5], k.mods[6]);
          const m = k.mods;
          k.ops = try ops.Functions.resolve(m[7], m[8], m[9], m[10], m[11], .{ m[12], m[13], m[14], m[15] }, m[16], m[17], m[18], m[20], m[21], m[22], m[23], m[25], m[29], optin);
@@ -1915,7 +1922,7 @@ index f80667a95dca5c1b4281a9bb3bf08a6de31a881a..c48abf8ab5967a4b2728fb2d0b82dc16
          k.pfd_fp8_scratch = try ops.PfdFp8Scratch.create();
          errdefer if (k.pfd_fp8_scratch) |sc| sc.deinit();
 diff --git a/zig/src/families/deepseek_v41/kernels_glue_ops.zig b/zig/src/families/deepseek_v41/kernels_glue_ops.zig
-index 19fa7866902e87d6104e87fc25f4d6643fa0bc38..9fab7e9ef29bcdf78cf4b3aabc4f929c3bb73c4b 100644
+index 19fa78669..9fab7e9ef 100644
 --- a/zig/src/families/deepseek_v41/kernels_glue_ops.zig
 +++ b/zig/src/families/deepseek_v41/kernels_glue_ops.zig
 @@ -591,3 +591,27 @@ pub fn iotaVis(o: Ops, sel: u64, cnt: u64, pos64: u64, rows: usize, K: usize, ra
@@ -1947,10 +1954,10 @@ index 19fa7866902e87d6104e87fc25f4d6643fa0bc38..9fab7e9ef29bcdf78cf4b3aabc4f929c
 +    try o.go(f, .{ 4, rows, 1 }, 128, 0, null, &a);
 +}
 diff --git a/zig/src/families/deepseek_v41/kernels_ops.zig b/zig/src/families/deepseek_v41/kernels_ops.zig
-index 4757af994490d1f9ad5949a62f5318a63fae0814..059da77a95379055ef24ceef92066844687ea8af 100644
+index c5ec81067..131e88a28 100644
 --- a/zig/src/families/deepseek_v41/kernels_ops.zig
 +++ b/zig/src/families/deepseek_v41/kernels_ops.zig
-@@ -86,7 +86,11 @@ pub const Functions = struct {
+@@ -89,7 +89,11 @@ pub const Functions = struct {
      vs_choose: ?cuda.Function = null,
      /// glue.cu's short-context exact visible-prefix selection (0050: TF_DSV41_SHORT_IDX_SKIP); optional
      iota_vis: ?cuda.Function = null,
@@ -1962,7 +1969,7 @@ index 4757af994490d1f9ad5949a62f5318a63fae0814..059da77a95379055ef24ceef92066844
  
      /// `pf`: the four pfdense modules (K2 8, 10, 12, 16).
      pub fn resolve(m_attn: cuda.Module, m_topk: cuda.Module, m_mhc: cuda.Module, m_mhc_pf: cuda.Module, m_rg: cuda.Module, pf: [4]cuda.Module, m_gate: cuda.Module, m_pace: cuda.Module, m_l2pf: cuda.Module, m_keys: cuda.Module, m_pw: cuda.Module, m_kv: cuda.Module, m_glue: cuda.Module, m_pfglue: cuda.Module, m_topk_b: cuda.Module, optin: u32) !Functions {
-@@ -181,12 +185,90 @@ pub const Functions = struct {
+@@ -186,12 +190,90 @@ pub const Functions = struct {
          f.ds_accept_rows = m_glue.function(glue.ds_accept_rows_sym) catch null;
          f.ds_stage_rows = m_glue.function(glue.ds_stage_rows_sym) catch null;
          f.iota_vis = m_glue.function("dsv41_iota_vis") catch null;
@@ -2053,7 +2060,7 @@ index 4757af994490d1f9ad5949a62f5318a63fae0814..059da77a95379055ef24ceef92066844
  /// kvsplit.cu: split KV's exchange copies (kv/split.zig's DenseArgs, the same layout; HostKernels the reference).
  pub const kvsplit = struct {
      pub const DenseArgs = extern struct {
-@@ -865,6 +947,7 @@ pub const Ops = struct {
+@@ -884,6 +966,7 @@ pub const Ops = struct {
      pub const pickMerge = glue_ops.pickMerge;
      pub const carry = glue_ops.carry;
      pub const iotaVis = glue_ops.iotaVis;
@@ -2061,7 +2068,7 @@ index 4757af994490d1f9ad5949a62f5318a63fae0814..059da77a95379055ef24ceef92066844
      pub const dsCompactFinal = glue_ops.dsCompactFinal;
  
      /// tfl2pf launch_segments: (address, bytes) table prefetched to L2 (bulk: cp.async.bulk.prefetch).
-@@ -876,6 +959,86 @@ pub const Ops = struct {
+@@ -895,6 +978,86 @@ pub const Ops = struct {
          args.add(chunk);
          try o.go(o.f.segments[@intFromBool(bulk)], .{ grid, 1, 1 }, threads, 0, null, &args);
      }
@@ -2149,7 +2156,7 @@ index 4757af994490d1f9ad5949a62f5318a63fae0814..059da77a95379055ef24ceef92066844
  
  test "pfdense shared memory and heuristic as the reference" {
 diff --git a/zig/src/families/deepseek_v41/kernels_replay.zig b/zig/src/families/deepseek_v41/kernels_replay.zig
-index da6ac08861b2feada665b621c3d543525371cfda..8b5080f1875136cc3efcf6e2bfef3885de2919d0 100644
+index 8e4e4c5dd..2a498373f 100644
 --- a/zig/src/families/deepseek_v41/kernels_replay.zig
 +++ b/zig/src/families/deepseek_v41/kernels_replay.zig
 @@ -206,9 +206,14 @@ pub fn call(k: *const Kernels, s: cuda.Stream, ext: []const u8, func: []const u8
@@ -2178,7 +2185,7 @@ index da6ac08861b2feada665b621c3d543525371cfda..8b5080f1875136cc3efcf6e2bfef3885
  test "arguments by position and keyword" {
      const shape = [_]i64{ 2, 3 };
 diff --git a/zig/src/families/deepseek_v41/kernels_replay_ops.zig b/zig/src/families/deepseek_v41/kernels_replay_ops.zig
-index ed03dfa785bac378ab5d4c0369ff45ebf9385d8a..6dc2cdd6c7da05f9c7a56e5fcbc6ed028d7978c3 100644
+index ed03dfa78..6dc2cdd6c 100644
 --- a/zig/src/families/deepseek_v41/kernels_replay_ops.zig
 +++ b/zig/src/families/deepseek_v41/kernels_replay_ops.zig
 @@ -384,3 +384,33 @@ pub fn segments(o: ops.Ops, args: []const Arg, kwargs: []const Kw) !bool {
@@ -2216,7 +2223,7 @@ index ed03dfa785bac378ab5d4c0369ff45ebf9385d8a..6dc2cdd6c7da05f9c7a56e5fcbc6ed02
 +    return true;
 +}
 diff --git a/zig/src/families/deepseek_v41/launch_bounds_test.zig b/zig/src/families/deepseek_v41/launch_bounds_test.zig
-index 4f307e48e0ec51f6402724ba484389169d25536c..d4c345e64113b812cefbb7d8ddeac9d13d86c6ed 100644
+index 4f307e48e..d4c345e64 100644
 --- a/zig/src/families/deepseek_v41/launch_bounds_test.zig
 +++ b/zig/src/families/deepseek_v41/launch_bounds_test.zig
 @@ -112,5 +112,5 @@ test "DeepSeek bounds: the 1214 additions carry measured SM 121 use only on 13.3
@@ -2227,7 +2234,7 @@ index 4f307e48e0ec51f6402724ba484389169d25536c..d4c345e64113b812cefbb7d8ddeac9d1
 +    try t.expectEqual(@as(usize, 70), checked);
  }
 diff --git a/zig/src/families/deepseek_v41/multi_test.zig b/zig/src/families/deepseek_v41/multi_test.zig
-index d0d1675020238a220441996eb8c86cdc7fde0af0..cfde91457618b56caefb0ca8f568239f44a629c3 100644
+index d0d167502..cfde91457 100644
 --- a/zig/src/families/deepseek_v41/multi_test.zig
 +++ b/zig/src/families/deepseek_v41/multi_test.zig
 @@ -138,6 +138,7 @@ test "DeepSeek strict env: native prefill masks both images and routes the separ
@@ -2298,7 +2305,7 @@ index d0d1675020238a220441996eb8c86cdc7fde0af0..cfde91457618b56caefb0ca8f568239f
      var arena = std.heap.ArenaAllocator.init(testing.allocator);
      defer arena.deinit();
 diff --git a/zig/src/families/deepseek_v41/plain_blas.zig b/zig/src/families/deepseek_v41/plain_blas.zig
-index 646de3510b1e491c40c9e30d3e174475194a7ae6..0c6597a3aa76c177f0432e806ddc0a42e278378d 100644
+index 646de3510..0c6597a3a 100644
 --- a/zig/src/families/deepseek_v41/plain_blas.zig
 +++ b/zig/src/families/deepseek_v41/plain_blas.zig
 @@ -8,7 +8,7 @@ const lt_mod = cuda.cublaslt;
@@ -2320,7 +2327,7 @@ index 646de3510b1e491c40c9e30d3e174475194a7ae6..0c6597a3aa76c177f0432e806ddc0a42
              if (h == stream.handle) return pb.ws[i];
          }
 diff --git a/zig/src/families/deepseek_v41/serve_knobs.zig b/zig/src/families/deepseek_v41/serve_knobs.zig
-index 3d55bd5e52d717cf614cca80cf363dd7b4f6c170..2ad46341293713f959f690340109ad2a9bb90fa8 100644
+index 3d55bd5e5..2ad463412 100644
 --- a/zig/src/families/deepseek_v41/serve_knobs.zig
 +++ b/zig/src/families/deepseek_v41/serve_knobs.zig
 @@ -130,6 +130,16 @@ pub fn x3ldEpi(get: Get) !bool {
@@ -2341,7 +2348,7 @@ index 3d55bd5e52d717cf614cca80cf363dd7b4f6c170..2ad46341293713f959f690340109ad2a
  pub fn r1(get: Get) !bool {
      if (get("TF_DSV41_R1")) |v| return @import("sys").environment.value(bool, "TF_DSV41_R1", v, false);
 diff --git a/zig/src/families/deepseek_v41/serve_knobs_apply.zig b/zig/src/families/deepseek_v41/serve_knobs_apply.zig
-index f10ad304c3f903a85d888b912eee9d908021eb79..649fc1448d6ede6a5d8c4e915a485c21c698ecb2 100644
+index 1c6229714..ba49c2267 100644
 --- a/zig/src/families/deepseek_v41/serve_knobs_apply.zig
 +++ b/zig/src/families/deepseek_v41/serve_knobs_apply.zig
 @@ -25,6 +25,7 @@ const prefillRows = pk.prefillRows;
@@ -2360,7 +2367,7 @@ index f10ad304c3f903a85d888b912eee9d908021eb79..649fc1448d6ede6a5d8c4e915a485c21
      // GB10 L2PF knobs: propagate default & per-site budgets, pacing, delay, site mask, late engram .x, and F2 stripes
      if (env("TF_DSV41_L2PF_MB")) |v| {
          const mb = try @import("sys").environment.value(f64, "TF_DSV41_L2PF_MB", v, 12.0);
-@@ -138,6 +140,7 @@ pub fn apply(f: *Forward, a: std.mem.Allocator, io: std.Io, rank: u32) !void {
+@@ -146,6 +148,7 @@ pub fn apply(f: *Forward, a: std.mem.Allocator, io: std.Io, rank: u32) !void {
      const log = std.log.scoped(.dsv41);
      log.info("KV norm/store fusion: {s}", .{if (f.opts.kv_norm_store) "on" else "off"});
      log.info("router grouping/rotation fusion: {s}", .{if (f.opts.router_group_rot) "on" else "off"});
@@ -2369,7 +2376,7 @@ index f10ad304c3f903a85d888b912eee9d908021eb79..649fc1448d6ede6a5d8c4e915a485c21
      if (f.opts.short_idx_skip) log.info("short-context indexer skip: visible-prefix iota_vis when end <= ratio * index_topk (TF_DSV41_SHORT_IDX_SKIP)", .{});
      if (f.opts.x3ld_epi) log.info("x3ld epilogues: gateup_epilogue / down_combine fused into the decode expert streamer (TF_DSV41_X3LD_EPI)", .{});
 diff --git a/zig/src/platform/environment_dsv41_rules.zig b/zig/src/platform/environment_dsv41_rules.zig
-index b58ccf1fd0201e5295ff699a26c5399fa60fb816..e8730db3dc8b4993ac7fb4f3f979d7933805a957 100644
+index 0128d47a1..cc6cb6424 100644
 --- a/zig/src/platform/environment_dsv41_rules.zig
 +++ b/zig/src/platform/environment_dsv41_rules.zig
 @@ -39,6 +39,7 @@ pub const rules = [_]Rule{
@@ -2380,7 +2387,7 @@ index b58ccf1fd0201e5295ff699a26c5399fa60fb816..e8730db3dc8b4993ac7fb4f3f979d793
      .{ .name = "TF_DSV41_DRAFT_ALPHA", .scope = .dsv41, .kind = .positive_real, .forms = "a positive finite proposal base-logit scale (default 1.0)" },
      .{ .name = "TF_DSV41_DRAFT_BETA", .scope = .dsv41, .kind = .real, .forms = "a finite proposal Markov-bias scale >= 0 (default 1.0)" },
      .{ .name = "TF_DSV41_DRAFT_ALPHA_TAIL", .scope = .dsv41, .kind = .positive_real, .forms = "a positive finite tail (step>=1) proposal base-logit scale (default TF_DSV41_DRAFT_ALPHA)" },
-@@ -167,6 +168,7 @@ pub const rules = [_]Rule{
+@@ -171,6 +172,7 @@ pub const rules = [_]Rule{
      .{ .name = "TF_DSV41_MHC_PROJ_MIN_ROWS", .scope = .dsv41, .kind = .u32, .max = 64, .forms = "0..64 (0059 minimum window rows n to activate deferred proj_coef; default 0)" },
      .{ .name = "TF_DSV41_MHC_PROJ_SPIN", .scope = .dsv41, .kind = .u32, .max = 100000, .forms = "0..100000 (0059 bounded spin cycles for proj_coef_kernel tail; default 2048)" },
      .{ .name = "TF_DSV41_NUC_COMPACT", .scope = .dsv41, .kind = .flag, .forms = "0 or 1 (0060 lossless 272 B/row BF16+u16 target nucleus gather + 4-pass 32-bit radix; default 1)" },
@@ -2388,3 +2395,6 @@ index b58ccf1fd0201e5295ff699a26c5399fa60fb816..e8730db3dc8b4993ac7fb4f3f979d793
      .{ .name = "TF_DSV41_DSPARK_BLOCK", .scope = .metal, .kind = .u32, .forms = "a whole DSpark block of 1 to 15 drafts, 0 for the checkpoint's (default 7)" },
      .{ .name = "TF_DSV41_FRONT_STAGE", .scope = .dsv41, .kind = .flag, .trim = " \t\r\n", .forms = "0 or 1" },
      .{ .name = "TF_DSV41_FRONT_ONCE", .scope = .dsv41, .kind = .flag, .forms = "0 or 1" },
+-- 
+2.43.0
+

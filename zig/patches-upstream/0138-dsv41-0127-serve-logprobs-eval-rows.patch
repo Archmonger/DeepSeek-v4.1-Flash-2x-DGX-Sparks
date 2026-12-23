@@ -2,7 +2,7 @@ From: Archmonger
 Subject: dsv41: advertise target logprobs on the CUDA host; eval-only prompt-row dump
 
 diff --git a/zig/src/families/deepseek_v41/serve_engine.zig b/zig/src/families/deepseek_v41/serve_engine.zig
-index 5307accb91f30c52a5bdc48b0aee84d3be22fc19..457a46e3090a087e7bbb8c0676bc2659e5499717 100644
+index 5307accb9..457a46e30 100644
 --- a/zig/src/families/deepseek_v41/serve_engine.zig
 +++ b/zig/src/families/deepseek_v41/serve_engine.zig
 @@ -165,6 +165,8 @@ pub const Served = struct {
@@ -15,7 +15,7 @@ index 5307accb91f30c52a5bdc48b0aee84d3be22fc19..457a46e3090a087e7bbb8c0676bc2659
          if (@import("sys").environment.rawText("TF_DSV41_VISION_ADDR")) |raw_va| {
              const vs_mod = @import("vision_sidecar.zig");
 diff --git a/zig/src/families/deepseek_v41/target.zig b/zig/src/families/deepseek_v41/target.zig
-index ac9df0268559c928ab4ce764d1246f841a7ce3c9..da1a5f90146012ff6cd44382c4faa3d0d656f0c1 100644
+index ae4583873..e231c0dc0 100644
 --- a/zig/src/families/deepseek_v41/target.zig
 +++ b/zig/src/families/deepseek_v41/target.zig
 @@ -1,6 +1,7 @@
@@ -26,7 +26,7 @@ index ac9df0268559c928ab4ce764d1246f841a7ce3c9..da1a5f90146012ff6cd44382c4faa3d0
  const quiet = @import("builtin").is_test; // a test's stderr is the build runner's channel
  const iface = @import("draft/iface.zig");
  const lanes = @import("lanes");
-@@ -348,6 +349,7 @@ pub const GpuTarget = struct {
+@@ -361,6 +362,7 @@ pub const GpuTarget = struct {
              try t.f.prefill(rest);
              const seg: usize = @import("forward_prefill.zig").segmentRows(t.f);
              const last = if (rest.len % seg == 0) seg else rest.len % seg;
@@ -34,7 +34,7 @@ index ac9df0268559c928ab4ce764d1246f841a7ce3c9..da1a5f90146012ff6cd44382c4faa3d0
              if (t.prompt_row != null) try lp.capture(t.f, @intCast(last - 1), 1);
              try t.stageLast(@intCast(last - 1), bits);
              if (keyed) |s| return t.promptPicked(try t.pickOne(@intCast(last - 1), s, draw));
-@@ -377,6 +379,26 @@ pub const GpuTarget = struct {
+@@ -390,6 +392,26 @@ pub const GpuTarget = struct {
          return t.promptPicked(choice[0]);
      }
  

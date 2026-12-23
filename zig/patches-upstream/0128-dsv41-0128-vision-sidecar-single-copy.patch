@@ -1,23 +1,14 @@
-From 26a2f102b33e60275050df5e88112262bbc877f3 Mon Sep 17 00:00:00 2001
-From: Nguyen Phan <nguyen@nguyenphan.org>
-Date: Sat, 19 Dec 2026 12:48:18 +0700
-Subject: [PATCH] dsv41: 0111 single-copy vision sidecar image rows
+From 211766ad83240b357ed4f5fa069efe0e7c324395 Mon Sep 17 00:00:00 2001
+From: MiaAI-Lab <MiaAI-Lab@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 01:54:10 +0200
+Subject: [PATCH] 0128-dsv41-0128-vision-sidecar-single-copy
 
-Receive the BF16 image-row blob in `vision_sidecar.zig` directly into an
-f32-aligned buffer and hand that same buffer to `PreparedImage.pixels`,
-instead of allocating a second f32 buffer and `@memcpy`ing the rows after
-the sidecar reply.
-
-The request arena already owns the blob for the life of the request, so
-the second copy is unnecessary. Also reject a row blob whose expected
-byte length is not divisible by 4 so the f32 slice is exact.
-
-No kernel, arithmetic, or wire-protocol change.
 ---
  zig/src/families/deepseek_v41/vision_sidecar.zig | 11 +++++++----
  1 file changed, 7 insertions(+), 4 deletions(-)
+
 diff --git a/zig/src/families/deepseek_v41/vision_sidecar.zig b/zig/src/families/deepseek_v41/vision_sidecar.zig
-index c355b85d7ca03ea8bd5d3d583a003db992a2cdd7..690a45a2c8d64ef9678acd2754e1fdd46bb8d7c4 100644
+index c355b85d7..690a45a2c 100644
 --- a/zig/src/families/deepseek_v41/vision_sidecar.zig
 +++ b/zig/src/families/deepseek_v41/vision_sidecar.zig
 @@ -182,7 +182,10 @@ pub const Sidecar = struct {
@@ -46,3 +37,6 @@ index c355b85d7ca03ea8bd5d3d583a003db992a2cdd7..690a45a2c8d64ef9678acd2754e1fdd4
          return .{
              .pixels = pixels,
              .gh = rows,
+-- 
+2.43.0
+

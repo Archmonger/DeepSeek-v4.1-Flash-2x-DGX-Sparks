@@ -1,0 +1,183 @@
+From: Mark Bakhit <archiethemonger@gmail.com>
+Subject: [PATCH] dsv41: 0144 prefix-only NVMe restore for SESSION_REWIND
+
+Patch 0143's findInside refused to rewind from an NVMe-parked entry whenever
+the parked entry had more pages than the new prompt (common after chat
+compression, editing, or stripping reasoning blocks), because rewindOn
+restored the full file and truncated.
+
+Add Store.beginRestorePages to restore only the leading shared pages [0, pos)
+with want_blobs=false (skipping unused tail pages and bounded blobs), clamp
+slot.origin.pages to the restored slot length, and remove the length cap in
+Store.findInside.
+
+---
+diff --git a/zig/src/families/deepseek_v41/sessions_gpu.zig b/zig/src/families/deepseek_v41/sessions_gpu.zig
+index 270c1a6b..08bfbeec 100644
+--- a/zig/src/families/deepseek_v41/sessions_gpu.zig
++++ b/zig/src/families/deepseek_v41/sessions_gpu.zig
+@@ -626,10 +626,7 @@ pub const Sessions = struct {
+         defer s.gpa.free(words);
+         for (ids, words) |t, *w| w.* = @intCast(t);
+         if (!try s.store.sharesPages(id, words)) return error.NotTheEntry;
+-        if (s.store.entry(id).ram) try s.store.adoptRam(id, s.kx.slot, ids.len) else {
+-            try s.restoreDisk(id);
+-            try s.kx.truncate(ids.len);
+-        }
++        if (s.store.entry(id).ram) try s.store.adoptRam(id, s.kx.slot, ids.len) else try s.restoreDiskPages(id, ids.len);
+         const h = &s.hist[s.cur()];
+         try h.resize(s.gpa, from);
+         @memcpy(h.items, words[0..from]);
+@@ -666,6 +663,14 @@ pub const Sessions = struct {
+         try s.uploadBlobs(restored.blobs);
+     }
+ 
++    fn restoreDiskPages(s: *Sessions, id: u32, pos: u64) !void {
++        const j = try s.store.beginRestorePages(id, s.kx.slot, pos);
++        if (try s.store.settle(j)) |r| {
++            var rr = r;
++            rr.deinit(s.gpa);
++        }
++    }
++
+     /// Every RAM entry parked to the NVMe tier now (a server parks through the budget).
+     pub fn parkAll(s: *Sessions) !u32 {
+         var n: u32 = 0;
+diff --git a/zig/src/sessions/jobs.zig b/zig/src/sessions/jobs.zig
+index 49238f5f..b0c0cafd 100644
+--- a/zig/src/sessions/jobs.zig
++++ b/zig/src/sessions/jobs.zig
+@@ -25,6 +25,8 @@ pub const Job = struct {
+     restored: ?disk_mod.Restored = null,
+     /// restore: the slot it fills
+     slot: u32 = 0,
++    /// restore: read bounded blobs from the last extent (false for prefix-only rewind restores)
++    want_blobs: bool = true,
+     /// pool pages the job holds until settled
+     held: []u32 = &.{},
+     /// owned buffers; the blob descriptor array is owned and each payload follows Blob.owned
+@@ -66,8 +68,8 @@ pub const Job = struct {
+     fn restore(j: *Job, d: *Disk) ?anyerror {
+         for (j.extents, 0..) |e, i| {
+             const last = i + 1 == j.extents.len;
+-            const r = d.readFile(e, &j.sink, last) catch |err| return err;
+-            if (last) j.restored = r;
++            const r = d.readFile(e, &j.sink, j.want_blobs and last) catch |err| return err;
++            if (j.want_blobs and last) j.restored = r;
+         }
+         j.sink.store.publish() catch |err| return err;
+         return null;
+diff --git a/zig/src/sessions/store.zig b/zig/src/sessions/store.zig
+index 8988ff39..8249560f 100644
+--- a/zig/src/sessions/store.zig
++++ b/zig/src/sessions/store.zig
+@@ -171,8 +171,8 @@ pub const Store = struct {
+     }
+ 
+     /// A place to resume inside a longer entry: the last page boundary up to `end` that `prompt` shares with a stored
+-    /// entry, at least `least` tokens in, with that entry (`pos`: the boundary). RAM first; an NVMe entry comes back
+-    /// whole before it is cut, so only one the prompt's own pages could hold.
++    /// entry, at least `least` tokens in, with that entry (`pos`: the boundary). RAM first; an NVMe entry restores
++    /// only the leading pages up to `pos` (`beginRestorePages`), so it works even when `prompt` is shorter than the entry.
+     pub fn findInside(s: *Store, tag: u32, prompt: []const i32, end: u64, least: u64) !?Hit {
+         const page = s.pool.page;
+         const d = try s.digests(tag, prompt[0..@intCast(@min(end, prompt.len))]);
+@@ -181,7 +181,7 @@ pub const Store = struct {
+         if (depth == 0 or pos < least) return null;
+         const id = s.index.nearest(d[depth - 1], .ram) orelse s.index.nearest(d[depth - 1], .any) orelse return null;
+         const e = s.index.get(id);
+-        if (!e.ram and (!e.extra.file or pool_mod.pagesFor(e.pos, page) > pool_mod.pagesFor(prompt.len, page))) return null;
++        if (!e.ram and !e.extra.file) return null;
+         return .{ .id = id, .ram = e.ram, .pos = pos };
+     }
+ 
+@@ -242,24 +242,45 @@ pub const Store = struct {
+ 
+     /// Starts an NVMe resume into an empty slot (pages mapped now, filled by the job); settle it before the slot runs.
+     pub fn beginRestore(s: *Store, id: u32, slot: *Slot) !*Job {
++        return s.beginRestoreImpl(id, slot, null);
++    }
++
++    /// Starts an NVMe prefix resume of the first `pos` whole-page positions into an empty slot (no bounded blobs read).
++    pub fn beginRestorePages(s: *Store, id: u32, slot: *Slot, pos: u64) !*Job {
++        const e = s.index.get(id);
++        if (pos == 0 or pos > e.pos or pos % s.pool.page != 0) return error.BadLength;
++        return s.beginRestoreImpl(id, slot, pos);
++    }
++
++    fn beginRestoreImpl(s: *Store, id: u32, slot: *Slot, prefix_pos: ?u64) !*Job {
+         const d = s.disk orelse return error.NoDisk;
+         const e = s.index.get(id);
+         if (!e.extra.file) return error.NotOnDisk;
+         if (slot.len != 0) return error.SlotNotEmpty;
++        const target = prefix_pos orelse e.pos;
+         const over = slot.over;
+-        try slot.ensure(e.pos);
++        try slot.ensure(target);
+         errdefer {
+             _ = slot.truncate(0) catch unreachable;
+             slot.over = over;
+         }
+         const j = try s.gpa.create(Job);
+-        j.* = .{ .kind = .restore, .entry = id, .slot = slot.id };
++        j.* = .{ .kind = .restore, .entry = id, .slot = slot.id, .want_blobs = prefix_pos == null };
+         errdefer j.deinit(s.gpa);
+         var ext: std.ArrayList(disk_mod.Extent) = .empty;
+         errdefer ext.deinit(s.gpa);
+         try d.extents(e.key, &ext);
++        const np = pool_mod.pagesFor(target, s.pool.page);
++        if (prefix_pos != null) {
++            var kept: usize = 0;
++            for (ext.items) |ex| {
++                if (ex.lo >= np) break;
++                ext.items[kept] = .{ .key = ex.key, .first_page = ex.first_page, .lo = ex.lo, .hi = @min(ex.hi, np) };
++                kept += 1;
++            }
++            ext.shrinkRetainingCapacity(kept);
++        }
+         j.extents = try ext.toOwnedSlice(s.gpa);
+-        const np = pool_mod.pagesFor(e.pos, s.pool.page);
+         j.lists = try s.familyLists(slot.mapped()[0..np], 0, false);
+         j.sink = .{ .store = s.pages, .families = s.pool.layout.families, .page = s.pool.page, .world = s.pool.world, .rank = s.pool.rank, .pages = j.lists };
+         try s.pending.append(s.gpa, j);
+@@ -385,7 +406,8 @@ pub const Store = struct {
+                 const e = s.index.get(j.entry);
+                 d.touch(e.key);
+                 s.touch(j.entry);
+-                s.pool.slots.items[j.slot].origin = .{ .key = e.key, .pages = @intCast(e.pos / s.pool.page) };
++                const slot = s.pool.slots.items[j.slot];
++                slot.origin = .{ .key = e.key, .pages = @min(@as(u32, @intCast(e.pos / s.pool.page)), @as(u32, @intCast(slot.len))) };
+                 s.stats.hits_disk += 1;
+                 s.stats.restore_ns += j.elapsed_ns;
+                 const r = j.restored;
+diff --git a/zig/src/sessions/store_test.zig b/zig/src/sessions/store_test.zig
+index 7e34e586..63f87944 100644
+--- a/zig/src/sessions/store_test.zig
++++ b/zig/src/sessions/store_test.zig
+@@ -751,17 +751,20 @@ test "a changed prompt resumes inside a longer entry, at the page where they par
+     try testing.expectEqual(id, (try r.store.find(1, a[0 .. 31 * page])).?.id);
+     _ = try s.releaseAll();
+     try r.store.drop(branch);
+-    // out of RAM: only when the prompt's own pages could hold the entry, which comes back whole and is cut
++    // out of RAM: prefix-only NVMe restore works even when the prompt is shorter than the parked entry
+     _ = try r.store.settle((try r.store.beginPark(id)).?);
+     try testing.expect(!r.store.entry(id).ram);
+-    try testing.expect(try r.store.findInside(1, b[0 .. 25 * page], 25 * page - 1, 4 * page) == null);
++    const short_cold = (try r.store.findInside(1, b[0 .. 25 * page], 25 * page - 1, 4 * page)).?;
++    try testing.expect(short_cold.id == id and !short_cold.ram and short_cold.pos == 20 * page);
+     const cold = (try r.store.findInside(1, b, b.len - 1, 4 * page)).?;
+     try testing.expect(cold.id == id and !cold.ram and cold.pos == 20 * page);
+     try testing.expectError(error.NotInRam, r.store.adoptRam(id, s, cold.pos));
+-    var got = (try r.store.settle(try r.store.beginRestore(id, s))).?;
+-    defer got.deinit(gpa);
+-    _ = try s.truncate(cold.pos);
++    try testing.expectError(error.BadLength, r.store.beginRestorePages(id, s, cold.pos + 1));
++    try testing.expectError(error.BadLength, r.store.beginRestorePages(id, s, 31 * page));
++    s.reserve(25);
++    try testing.expect((try r.store.settle(try r.store.beginRestorePages(id, s, short_cold.pos))) == null);
+     try testing.expectEqual(@as(usize, 20), s.mapped().len);
+-    try r.check(s, 1, cold.pos);
++    try testing.expectEqual(@as(u32, 20), s.origin.?.pages);
++    try r.check(s, 1, short_cold.pos);
+     _ = try s.releaseAll();
+ }

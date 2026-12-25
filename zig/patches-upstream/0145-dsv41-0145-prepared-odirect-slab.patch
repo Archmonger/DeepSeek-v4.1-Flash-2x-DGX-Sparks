@@ -1,0 +1,320 @@
+From: Mark Bakhit <archiethemonger@gmail.com>
+Subject: [PATCH] dsv41: 0145 O_DIRECT reusable slab reader for prepared weights
+
+Reading 44 prepared layer files (~100 GiB) through buffered pread() with
+per-tensor allocations and MALLOC_MMAP_THRESHOLD_=131072 ran at ~1.2 GB/s
+on GB10 (84 s on spark1, 71 s on spark2) due to page-cache copies,
+fadvise(DONTNEED) churn, and per-layer anonymous mmap/page-fault/munmap.
+
+Add Cache.getBorrowed / clearBorrowed / releaseSlab in prepared.zig to read
+the file header in one pass and stream the 4096-aligned payload via O_DIRECT
+(with buffered fallback when O_DIRECT is unsupported) in 16 MiB chunks into
+a single reused 4096-aligned slab, freed immediately after weight upload
+before KV pool allocation. Does not touch named.zig so existing /prepared
+cache keys stay valid.
+
+---
+diff --git a/zig/src/families/deepseek_v41/cuda_model.zig b/zig/src/families/deepseek_v41/cuda_model.zig
+index 84c29a6e..cfebdd30 100644
+--- a/zig/src/families/deepseek_v41/cuda_model.zig
++++ b/zig/src/families/deepseek_v41/cuda_model.zig
+@@ -277,24 +277,31 @@ pub const Model = struct {
+             defer reading.deinit();
+             var b: named.Builder = .{ .gpa = gpa, .io = io, .pack = &m.pack };
+             defer b.deinit();
++            var borrowed = false;
++            defer if (borrowed) prepared.clearBorrowed(&b);
+             var tag_buf: [16]u8 = undefined;
+             const tag = try std.fmt.bufPrint(&tag_buf, "L{d}", .{i});
+             const t0 = std.Io.Clock.awake.now(io).toNanoseconds();
+             var schema: named.Builder = .{ .gpa = gpa, .io = io, .pack = &m.pack, .metadata_only = true };
+             defer schema.deinit();
+             if (cache != null) try schema.layer(l, m.cfg.o_groups, m.tcfg.rank, world);
+-            if (cache == null or !try cache.?.get(&b, tag, schema.out.items)) {
++            var hit = false;
++            if (cache) |*c| {
++                borrowed = try c.getBorrowed(&b, tag, schema.out.items);
++                hit = borrowed or (@import("builtin").os.tag != .linux and try c.get(&b, tag, schema.out.items));
++            }
++            if (!hit) {
+                 reading = try @import("cuda_load_prefetch.zig").begin(gpa, io, &m.pack, &m.cfg, l.index, readers);
+                 try b.layer(l, m.cfg.o_groups, m.tcfg.rank, world);
+                 _ = try reading.check();
+                 if (cache) |*c| c.put(&b, tag) catch |e| if (!quiet) std.log.warn("dsv41 prepared: {s} not written ({t})", .{ tag, e });
+             }
+             const t1 = std.Io.Clock.awake.now(io).toNanoseconds();
+-            // the next prepared file read ahead by the kernel while this layer uploads
+-            if (cache) |*c| {
++            // only advise page cache ahead when not using the O_DIRECT slab path
++            if (!borrowed) if (cache) |*c| {
+                 var next_buf: [16]u8 = undefined;
+                 c.willNeed(if (i + 1 < m.pl.layers.len) std.fmt.bufPrint(&next_buf, "L{d}", .{i + 1}) catch "" else "top");
+-            }
++            };
+             try m.weights.upload(&m.driver, &b);
+             t_build += t1 - t0;
+             t_upload += std.Io.Clock.awake.now(io).toNanoseconds() - t1;
+@@ -302,6 +309,8 @@ pub const Model = struct {
+         {
+             var b: named.Builder = .{ .gpa = gpa, .io = io, .pack = &m.pack };
+             defer b.deinit();
++            var borrowed = false;
++            defer if (borrowed) prepared.clearBorrowed(&b);
+             const t0 = std.Io.Clock.awake.now(io).toNanoseconds();
+             var schema: named.Builder = .{ .gpa = gpa, .io = io, .pack = &m.pack, .metadata_only = true };
+             defer schema.deinit();
+@@ -309,7 +318,12 @@ pub const Model = struct {
+                 try schema.top(&m.pl);
+                 try schema.dspark(&m.pl);
+             }
+-            if (cache == null or !try cache.?.get(&b, "top", schema.out.items)) {
++            var hit = false;
++            if (cache) |*c| {
++                borrowed = try c.getBorrowed(&b, "top", schema.out.items);
++                hit = borrowed or (@import("builtin").os.tag != .linux and try c.get(&b, "top", schema.out.items));
++            }
++            if (!hit) {
+                 try b.top(&m.pl);
+                 try b.dspark(&m.pl);
+                 if (cache) |*c| c.put(&b, "top") catch |e| if (!quiet) std.log.warn("dsv41 prepared: top not written ({t})", .{e});
+@@ -319,6 +333,7 @@ pub const Model = struct {
+             t_build += t1 - t0;
+             t_upload += std.Io.Clock.awake.now(io).toNanoseconds() - t1;
+         }
++        if (cache) |*c| c.releaseSlab();
+         if (prepared_boot == null) @import("core").checkpoint.cache.files(io, m.pack.dir, m.pack.files.items);
+         const ms = struct {
+             fn of(ns: i96) f64 {
+diff --git a/zig/src/families/deepseek_v41/prepared.zig b/zig/src/families/deepseek_v41/prepared.zig
+index 5c8bea35..130f3b6b 100644
+--- a/zig/src/families/deepseek_v41/prepared.zig
++++ b/zig/src/families/deepseek_v41/prepared.zig
+@@ -67,6 +67,8 @@ pub const Cache = struct {
+     /// The pack's content identity the key holds for other owners (``packDigest`` reuses verified digests)
+     pack_digest: [32]u8,
+     stats: Stats = .{},
++    /// Reusable 4096-byte aligned slab for O_DIRECT sequential layer reads (`getBorrowed`, freed by `releaseSlab`/`deinit`).
++    slab: []align(4096) u8 = &.{},
+ 
+     /// The cache TF_DSV41_PREPARED names, or null when unset.
+     pub fn fromEnv(gpa: Allocator, io: Io, p: *const pack_mod.Pack, key: Key) !?Cache {
+@@ -104,7 +106,15 @@ pub const Cache = struct {
+         return .{ .gpa = gpa, .io = io, .root = root, .write = write, .verify = verify, .pack_digest = pack_digest };
+     }
+ 
++    pub fn releaseSlab(c: *Cache) void {
++        if (c.slab.len > 0) {
++            c.gpa.free(c.slab);
++            c.slab = &.{};
++        }
++    }
++
+     pub fn deinit(c: *Cache) void {
++        c.releaseSlab();
+         c.gpa.free(c.root);
+     }
+ 
+@@ -148,6 +158,33 @@ pub const Cache = struct {
+         return true;
+     }
+ 
++    /// Reads ``<tag>.bin`` into `c.slab` (O_DIRECT on Linux when supported) and populates `b.out` with slices into `c.slab`.
++    /// When this returns true, the caller must call `clearBorrowed(b)` before `b.deinit()` and before the next `getBorrowed`.
++    pub fn getBorrowed(c: *Cache, b: *named.Builder, tag: []const u8, expected: []const named.Named) !bool {
++        if (@import("builtin").os.tag != .linux) return false;
++        var pbuf: [std.fs.max_path_bytes]u8 = undefined;
++        const t0 = Io.Clock.awake.now(c.io).toNanoseconds();
++        const p = try c.path(pbuf[0 .. pbuf.len - 1], tag, "");
++        pbuf[p.len] = 0;
++        const pz: [:0]const u8 = pbuf[0..p.len :0];
++        const opened = openPreparedLinux(pz) orelse {
++            if (c.only) return @import("prepared_only.zig").entryFailure(tag);
++            c.stats.misses += 1;
++            return false;
++        };
++        defer _ = std.os.linux.close(opened.fd);
++        const got = readIntoSlab(c, b, opened.fd, opened.direct, c.verify or c.only, expected) catch |e| {
++            if (c.only) return @import("prepared_only.zig").entryFailure(tag);
++            if (!quiet) std.log.warn("dsv41 prepared: {s} unusable ({t}); building it from the pack", .{ p, e });
++            c.stats.misses += 1;
++            return false;
++        };
++        c.stats.hits += 1;
++        c.stats.read_bytes += got;
++        c.stats.read_ns += @intCast(Io.Clock.awake.now(c.io).toNanoseconds() - t0);
++        return true;
++    }
++
+     /// Writes ``<tag>.bin`` from `b` when writing is on and the file is missing.
+     pub fn put(c: *Cache, b: *const named.Builder, tag: []const u8) !void {
+         if (!c.write) return;
+@@ -336,6 +373,169 @@ fn readInto(gpa: Allocator, io: Io, file: Io.File, b: *named.Builder, verify: bo
+     return bytes;
+ }
+ 
++/// Releases a builder populated by `Cache.getBorrowed` without freeing the slab-backed tensor byte slices.
++pub fn clearBorrowed(b: *named.Builder) void {
++    for (b.out.items) |n| b.gpa.free(n.name);
++    b.out.clearRetainingCapacity();
++}
++
++const OpenedFd = struct { fd: std.os.linux.fd_t, direct: bool };
++
++fn openPreparedLinux(path_z: [:0]const u8) ?OpenedFd {
++    const linux = std.os.linux;
++    const rc_dir = linux.openat(linux.AT.FDCWD, path_z, .{ .ACCMODE = .RDONLY, .CLOEXEC = true, .DIRECT = true }, 0);
++    if (linux.errno(rc_dir) == .SUCCESS) return .{ .fd = @intCast(rc_dir), .direct = true };
++    const rc = linux.openat(linux.AT.FDCWD, path_z, .{ .ACCMODE = .RDONLY, .CLOEXEC = true }, 0);
++    if (linux.errno(rc) == .SUCCESS) return .{ .fd = @intCast(rc), .direct = false };
++    return null;
++}
++
++fn preadAllLinux(fd: std.os.linux.fd_t, out: []u8, off: u64) !void {
++    const linux = std.os.linux;
++    var done: usize = 0;
++    while (done < out.len) {
++        const rc = linux.pread(fd, out[done..].ptr, out.len - done, @intCast(off + done));
++        switch (linux.errno(rc)) {
++            .SUCCESS => {},
++            .INTR => continue,
++            else => return error.ReadFailed,
++        }
++        if (rc == 0) return error.Truncated;
++        done += rc;
++    }
++}
++
++fn readIntoSlab(c: *Cache, b: *named.Builder, fd: std.os.linux.fd_t, direct: bool, verify: bool, expected: []const named.Named) !u64 {
++    const linux = std.os.linux;
++    const gpa = b.gpa;
++    var st: linux.Statx = undefined;
++    if (linux.errno(linux.statx(fd, "", linux.AT.EMPTY_PATH, .{ .SIZE = true }, &st)) != .SUCCESS) return error.ReadFailed;
++    const total: u64 = st.size;
++    if (total < 16) return error.Truncated;
++    if (direct and total % page != 0) return error.BadEntry;
++
++    var hdr_len: usize = @intCast(@min(total, @as(u64, 65536)));
++    var hdr = try c.gpa.alignedAlloc(u8, .fromByteUnits(page), hdr_len);
++    defer c.gpa.free(hdr);
++    try preadAllLinux(fd, hdr, 0);
++
++    if (!std.mem.eql(u8, hdr[0..8], magic)) return error.BadMagic;
++    if (std.mem.readInt(u32, hdr[8..12], .little) != version) return error.BadVersion;
++    const count = std.mem.readInt(u32, hdr[12..16], .little);
++    if (count != expected.len or count > 1_000_000 or count > (total - 16) / (@sizeOf(Entry) + 1)) return error.BadEntry;
++
++    const Parsed = struct { name: ?[]u8, entry: Entry };
++    var parsed: std.ArrayList(Parsed) = .empty;
++    defer {
++        for (parsed.items) |p| if (p.name) |nm| gpa.free(nm);
++        parsed.deinit(gpa);
++    }
++    try parsed.ensureTotalCapacity(gpa, count);
++
++    var off: u64 = 16;
++    var first_payload: u64 = total;
++    var payload_end: u64 = 0;
++    var bytes: u64 = 0;
++    for (0..count) |idx| {
++        const entry_end = std.math.add(u64, off, @sizeOf(Entry)) catch return error.BadEntry;
++        if (entry_end > total) return error.Truncated;
++        if (entry_end > hdr_len) {
++            const need: usize = @intCast(@min(total, try aligned(@max(entry_end, @as(u64, hdr_len) * 2))));
++            const next = try c.gpa.alignedAlloc(u8, .fromByteUnits(page), need);
++            @memcpy(next[0..hdr_len], hdr);
++            c.gpa.free(hdr);
++            hdr = next;
++            try preadAllLinux(fd, hdr[hdr_len..need], hdr_len);
++            hdr_len = need;
++        }
++        var e: Entry = undefined;
++        @memcpy(std.mem.asBytes(&e), hdr[@intCast(off)..][0..@sizeOf(Entry)]);
++        off = entry_end;
++        const name_end = std.math.add(u64, off, e.name_len) catch return error.BadEntry;
++        if (name_end > total) return error.Truncated;
++        if (name_end > hdr_len) {
++            const need: usize = @intCast(@min(total, try aligned(@max(name_end, @as(u64, hdr_len) * 2))));
++            const next = try c.gpa.alignedAlloc(u8, .fromByteUnits(page), need);
++            @memcpy(next[0..hdr_len], hdr);
++            c.gpa.free(hdr);
++            hdr = next;
++            try preadAllLinux(fd, hdr[hdr_len..need], hdr_len);
++            hdr_len = need;
++        }
++        const end = std.math.add(u64, e.offset, e.len) catch return error.BadEntry;
++        if (e.offset < payload_end) return error.BadEntry;
++        first_payload = @min(first_payload, e.offset);
++        payload_end = end;
++        if (name_end > first_payload) return error.BadEntry;
++        if (end > total or e.offset % page != 0 or name_end > e.offset or e.name_len == 0 or
++            e.rank == 0 or e.rank > 4 or e.pad != 0 or e.kind > @backingInt(named.Kind.u8)) return error.BadEntry;
++        var elements: u64 = 1;
++        for (e.shape[0..e.rank]) |d| {
++            if (d == 0) return error.BadEntry;
++            elements = std.math.mul(u64, elements, d) catch return error.BadEntry;
++        }
++        for (e.shape[e.rank..]) |d| if (d != 1) return error.BadEntry;
++        const item_size: u64 = (@as(named.Kind, @fromBackingInt(@intCast(e.kind)))).size();
++        if ((std.math.mul(u64, elements, item_size) catch return error.BadEntry) != e.len) return error.BadEntry;
++        const name_slice = hdr[@intCast(off)..][0..e.name_len];
++        off = name_end;
++        const want = expected[idx];
++        if (!std.mem.eql(u8, name_slice, want.name) or e.kind != @backingInt(want.kind) or e.rank != want.rank) return error.BadEntry;
++        for (e.shape, want.shape) |stored, planned| if (stored != planned) return error.BadEntry;
++        for (parsed.items) |prior| {
++            if (std.mem.eql(u8, name_slice, prior.name.?)) return error.BadEntry;
++        }
++        const name = try gpa.dupe(u8, name_slice);
++        bytes = std.math.add(u64, bytes, e.len) catch {
++            gpa.free(name);
++            return error.BadEntry;
++        };
++        parsed.appendAssumeCapacity(.{ .name = name, .entry = e });
++    }
++
++    if (count > 0) {
++        const span_end = try aligned(payload_end);
++        if (span_end > total) return error.Truncated;
++        const pay_len: usize = @intCast(span_end - first_payload);
++        if (c.slab.len < pay_len) {
++            const next = try c.gpa.alignedAlloc(u8, .fromByteUnits(page), pay_len);
++            if (c.slab.len > 0) c.gpa.free(c.slab);
++            c.slab = next;
++        }
++        const chunk: usize = 16 << 20;
++        var pos: usize = 0;
++        while (pos < pay_len) {
++            const n = @min(chunk, pay_len - pos);
++            try preadAllLinux(fd, c.slab[pos..][0..n], first_payload + pos);
++            pos += n;
++        }
++    }
++    if (!direct) _ = linux.fadvise(fd, 0, 0, linux.POSIX_FADV.DONTNEED);
++
++    try b.out.ensureUnusedCapacity(gpa, count);
++    var added: usize = 0;
++    errdefer {
++        for (b.out.items[b.out.items.len - added ..]) |n| gpa.free(n.name);
++        b.out.shrinkRetainingCapacity(b.out.items.len - added);
++    }
++    for (parsed.items) |*p| {
++        const e = p.entry;
++        const rel: usize = @intCast(e.offset - first_payload);
++        const data: []align(16) u8 = @alignCast(c.slab[rel..][0..@intCast(e.len)]);
++        if (verify) {
++            var sha: [32]u8 = undefined;
++            std.crypto.hash.sha2.Sha256.hash(data, &sha, .{});
++            if (!std.mem.eql(u8, &sha, &e.sha256)) return error.DigestMismatch;
++        }
++        var n: named.Named = .{ .name = p.name.?, .kind = @fromBackingInt(@intCast(e.kind)), .shape = undefined, .rank = e.rank, .bytes = data };
++        for (&n.shape, e.shape) |*d, s| d.* = @intCast(s);
++        b.out.appendAssumeCapacity(n);
++        p.name = null; // ownership transferred to b.out
++        added += 1;
++    }
++    return bytes;
++}
++
+ test "a layer's images round-trip through its prepared file, and another key misses" {
+     const gpa = std.testing.allocator;
+     const io = std.testing.io;

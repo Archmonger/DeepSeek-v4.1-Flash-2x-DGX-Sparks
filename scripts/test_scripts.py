@@ -1644,6 +1644,8 @@ class SessionDiskToggle(StartRestart):
         self.assertIn("TF_DSV41_SESSION_DISK=/sessions", out)
         self.assertIn("TF_DSV41_SESSION_DISK_GIB=64", out)
         self.assertIn("TF_DSV41_SESSION_DISK_MIN=1024", out)
+        self.assertIn("TF_DSV41_SESSION_SKIP_COVERED=1", out)
+        self.assertIn("TF_DSV41_SESSION_DELTA=1", out)
         self.assertIn(":/sessions", out)
 
     def test_zero_omits_session_disk_env_and_mounts_on_both_ranks(self):

@@ -1,0 +1,92 @@
+From: Mark Bakhit <archiethemonger@gmail.com>
+Subject: [PATCH] dsv41: 0146 trimRam covered-first eviction and larger removed-entry ring
+
+When TF_DSV41_SESSION_SKIP_COVERED=1 is enabled, Store.trimRam previously walked
+strictly oldest-first from s.oldest, so an active chat saving many growing turns
+could push an older uncovered idle chat out of RAM (parking it to NVMe) before
+dropping the active chat's own already-covered intermediate turns.
+
+Add a covered-first pass in Store.trimRam when policy.skip_covered is true so
+covered entries are dropped from RAM with zero NVMe writes before any uncovered
+idle chat is evicted. Also expand Store.removed from 64 to 512 entries so recent
+eviction diagnostics (cache=evicted) are not overwritten before an idle chat
+resumes.
+
+---
+diff --git a/zig/src/sessions/store.zig b/zig/src/sessions/store.zig
+index de2d067f..ec6f3cb8 100644
+--- a/zig/src/sessions/store.zig
++++ b/zig/src/sessions/store.zig
+@@ -112,8 +112,8 @@ pub const Store = struct {
+     scratch: std.ArrayList(Digest) = .empty,
+     stats: Stats = .{},
+     /// Entries removed lately, oldest overwritten: a later `find` names them instead of `prompt_changed`.
+-    removed: [64]Gone = @splat(.{}),
+-    removed_next: u8 = 0,
++    removed: [512]Gone = @splat(.{}),
++    removed_next: u16 = 0,
+     /// The last `find`'s miss account; a request attaches it to its reply.
+     last: Miss = .{},
+ 
+@@ -549,8 +549,21 @@ pub const Store = struct {
+         return null;
+     }
+ 
+-    /// Evicts least recently used RAM entries past the bounded-state budget.
++    /// Evicts RAM entries past the bounded-state budget.
++    /// Under skip_covered, drops already-covered entries first (zero NVMe writes) so an active
++    /// chat's intermediate turns cannot push an uncovered idle chat out of RAM.
+     pub fn trimRam(s: *Store, keep: u32) !void {
++        if (s.policy.skip_covered) {
++            var id = s.oldest;
++            while (s.bounded_total > s.policy.ram_bytes and s.ram_count > 1 and id != none) {
++                const e = s.index.get(id);
++                const next = e.extra.newer;
++                if (id != keep and e.extra.job == null and (e.extra.covered_by or s.index.covered(id, .any))) {
++                    _ = try s.evict(id);
++                }
++                id = next;
++            }
++        }
+         var id = s.oldest;
+         while (s.bounded_total > s.policy.ram_bytes and s.ram_count > 1 and id != none) {
+             const next = s.index.get(id).extra.newer;
+diff --git a/zig/src/sessions/store_test.zig b/zig/src/sessions/store_test.zig
+index 63f87944..7364172c 100644
+--- a/zig/src/sessions/store_test.zig
++++ b/zig/src/sessions/store_test.zig
+@@ -768,3 +768,34 @@ test "a changed prompt resumes inside a longer entry, at the page where they par
+     try r.check(s, 1, short_cold.pos);
+     _ = try s.releaseAll();
+ }
++
++test "trimRam under skip_covered drops covered turns before evicting an older uncovered idle chat" {
++    const gpa = testing.allocator;
++    var tmp = testing.tmpDir(.{});
++    defer tmp.cleanup();
++    const root = try tmpRoot(gpa, &tmp, "trimram-covered-first");
++    defer gpa.free(root);
++    // Each HostBounded reports 3000 B; ram_bytes=6000 holds 2 snapshots (Chat A + Chat B leaf).
++    var r: Rank = undefined;
++    try r.init(gpa, root, 1, 0, .{ .ram_bytes = 6000, .skip_covered = true, .delta = true });
++    defer r.deinit();
++    const s = try r.pool.newSlot(64 * page);
++    const a = try chatIds(gpa, 10, 20 * page);
++    defer gpa.free(a);
++    const b = try chatIds(gpa, 20, 20 * page);
++    defer gpa.free(b);
++
++    // Chat A saves once (3000 B) and becomes the oldest (idle) entry in RAM.
++    try testing.expectEqualStrings("fresh", try turn(gpa, &r, s, 1, a[0 .. 8 * page]));
++    // Chat B saves 4 growing turns (3000 B each), exceeding ram_bytes=6000 on turns 2..4.
++    try testing.expectEqualStrings("fresh", try turn(gpa, &r, s, 2, b[0 .. 6 * page]));
++    try testing.expectEqualStrings("ram", try turn(gpa, &r, s, 2, b[0 .. 8 * page]));
++    try testing.expectEqualStrings("ram", try turn(gpa, &r, s, 2, b[0 .. 10 * page]));
++    try testing.expectEqualStrings("ram", try turn(gpa, &r, s, 2, b[0 .. 12 * page]));
++
++    // Covered turns of Chat B were dropped with zero NVMe parks; Chat A stayed resident in RAM.
++    try testing.expectEqual(@as(u64, 0), r.store.stats.parks);
++    try testing.expectEqual(@as(u64, 3), r.store.stats.covered_drops);
++    const hit_a = (try r.store.find(1, a[0 .. 9 * page])).?;
++    try testing.expect(hit_a.ram and hit_a.pos == 8 * page);
++}

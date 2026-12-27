@@ -137,7 +137,7 @@ SESSION_SLOTS="${SESSION_SLOTS:-1}"
 SESSION_RESIDENT_GIB="${SESSION_RESIDENT_GIB:-${TF_DSV41_SESSION_RESIDENT_GIB:-}}"
 SESSION_RAM_MIB="${SESSION_RAM_MIB:-256}"
 # 0090: extra prompt snapshots at the system block and a rewind point (0 = off, 1 = on)
-SESSION_MARKS="${SESSION_MARKS:-0}"
+SESSION_MARKS="${SESSION_MARKS:-1}"
 # 0143: a prompt that changed in the middle (edited, shortened or forked chat) resumes at the page where it parts from a
 # saved state, after 2,672 rows of encoder work; 0 = such a prompt is read from an older state or from the start
 SESSION_REWIND="${SESSION_REWIND:-1}"
@@ -155,10 +155,10 @@ PREFILL_OLDEST_PCT="${PREFILL_OLDEST_PCT:-${TF_DSV41_PREFILL_OLDEST_PCT:-}}"
 # on the session disk), so a retry resumes there. Unset or 0 = off; else a multiple of 16, at least 64. 0137 also always
 # keeps the rows a prompt reached when its client cancels mid-prefill; this setting does not turn that off.
 PREFILL_SAVE_ROWS="${PREFILL_SAVE_ROWS:-${TF_DSV41_PREFILL_SAVE_ROWS:-}}"
-# 0140: lanes kept for short requests (uncached prompt + max_tokens at most SHORT_MAX_TOKENS, default 40960); with it on,
+# 0140: lanes kept for short requests (uncached prompt + max_tokens at most SHORT_MAX_TOKENS, default 8000); with it on,
 # a long request waiting for lanes or KV pool pages lets short ones behind it start. Unset or 0 = off (FIFO).
 SHORT_RESERVE_LANES="${SHORT_RESERVE_LANES:-${TF_DSV41_SHORT_RESERVE_LANES:-}}"
-SHORT_MAX_TOKENS="${SHORT_MAX_TOKENS:-${TF_DSV41_SHORT_MAX_TOKENS:-}}"
+SHORT_MAX_TOKENS="${SHORT_MAX_TOKENS:-${TF_DSV41_SHORT_MAX_TOKENS:-8000}}"
 # 0119: optional share of the time prefill pieces get while other streams decode (above 0, at most 1; unset = the engine's 0.5)
 PREFILL_SHARE="${PREFILL_SHARE:-${TF_DSV41_PREFILL_SHARE:-}}"
 SSE_PACE="${SSE_PACE:-1}"
@@ -188,6 +188,7 @@ MARKOV_FULL="${MARKOV_FULL:-2}"
 DRAFT_ALPHA="${DRAFT_ALPHA:-}"
 DRAFT_BETA="${DRAFT_BETA:-}"
 DRAFT_TOPP="${DRAFT_TOPP:-}"
+# 0026: native sm_121 FP8 E4M3 QMMA.16832 dense prefill (M>=128, K2=10/12; lossy, 0 restores FP16 dense prefill)
 PF_DENSE_FP8="${PF_DENSE_FP8:-1}"
 PF_MOE_FP8="${PF_MOE_FP8:-0}"
 PF_MOE_BF16_Y="${PF_MOE_BF16_Y:-0}"

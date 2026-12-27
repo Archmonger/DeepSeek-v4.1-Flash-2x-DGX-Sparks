@@ -6,7 +6,7 @@ Subject: [PATCH] dsv41: keep lanes for short requests and let them pass a
 
 TF_DSV41_SHORT_RESERVE_LANES (default 0, off) keeps that many lanes for
 requests whose uncached prompt plus max_tokens is at most
-TF_DSV41_SHORT_MAX_TOKENS (default 40960). With the reserve on, a
+TF_DSV41_SHORT_MAX_TOKENS (default 8000). With the reserve on, a
 non-short request held for lanes or KV pool pages is skipped instead of
 holding the queue, so short requests behind it start; non-short ones keep
 their order behind it. Port of the 1017 fork patch 0097 to the 1214
@@ -42,7 +42,7 @@ index 784ba5118..1df4ccc6e 100644
      long_prompt: u64 = 32768, // TF_DSV41_LONG_PROMPT / TF_DSV41_PREFILL_CONCURRENT (0: no limit)
      concurrent: u64 = 1,
 +    reserve_lanes: u64 = 0, // TF_DSV41_SHORT_RESERVE_LANES: lanes only short requests may take (0: off)
-+    short_max: u64 = 40960, // TF_DSV41_SHORT_MAX_TOKENS: a short request's uncached prompt plus max_tokens, at most
++    short_max: u64 = 8000, // TF_DSV41_SHORT_MAX_TOKENS: a short request's uncached prompt plus max_tokens, at most
 +    lanes: u64 = 0, // the server's lanes (set by the host; 0: no reserve)
      session_min: u64 = 64, // shorter prompts are not snapshotted
      save_rows: u64 = 0, // TF_DSV41_PREFILL_SAVE_ROWS: a prompt's snapshot every this many rows while it prefills (0: off)

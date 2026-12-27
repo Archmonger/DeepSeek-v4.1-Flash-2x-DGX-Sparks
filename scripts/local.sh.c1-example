@@ -28,7 +28,7 @@ PARALLEL=2
 
 # Session RAM budget: doubles the stock 256 MiB default (+256 MiB host RAM on rank 0); lower to 256 if tight.
 SESSION_RAM_MIB=512
-# SESSION_MARKS=1              # opt-in (default 0): extra system-prefix & long-prompt rewind snapshots
+# SESSION_MARKS=1              # default 1: extra system-prefix & long-prompt rewind snapshots (0 disables)
 
 # Keep EMC=0 (EMC=1 disables MARKOV_FULL/MARKOV_FP8 and slows C=1 decode).
 EMC=0

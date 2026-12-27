@@ -1646,7 +1646,21 @@ class SessionDiskToggle(StartRestart):
         self.assertIn("TF_DSV41_SESSION_DISK_MIN=1024", out)
         self.assertIn("TF_DSV41_SESSION_SKIP_COVERED=1", out)
         self.assertIn("TF_DSV41_SESSION_DELTA=1", out)
+        self.assertIn("TF_DSV41_SESSION_MARKS=1", out)
+        self.assertIn("TF_DSV41_SHORT_MAX_TOKENS=8000", out)
         self.assertIn(":/sessions", out)
+
+    def test_session_marks_zero_disables(self):
+        code, out = self.run_script(["start.sh"], {"PREPARE": "0", "DRY_RUN": "1", "VISION": "0", "SESSION_MARKS": "0"})
+        self.assertEqual(code, 0, out)
+        self.assertIn("TF_DSV41_SESSION_MARKS=0", out)
+        self.assertNotIn("TF_DSV41_SESSION_MARKS=1", out)
+
+    def test_short_max_tokens_override(self):
+        code, out = self.run_script(["start.sh"], {"PREPARE": "0", "DRY_RUN": "1", "VISION": "0", "SHORT_MAX_TOKENS": "16384"})
+        self.assertEqual(code, 0, out)
+        self.assertIn("TF_DSV41_SHORT_MAX_TOKENS=16384", out)
+        self.assertNotIn("TF_DSV41_SHORT_MAX_TOKENS=8000", out)
 
     def test_zero_omits_session_disk_env_and_mounts_on_both_ranks(self):
         code, out = self.run_script(["start.sh"], {"PREPARE": "0", "DRY_RUN": "1", "VISION": "0", "SESSION_DISK": "0"})

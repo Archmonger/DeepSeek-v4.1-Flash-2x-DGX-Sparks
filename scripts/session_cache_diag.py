@@ -14,12 +14,15 @@ Subcommands:
            and resumes again with full cached_tokens.
         3. nvme_prefix_rewind: shortened/edited prompt rewinds inside a longer
            NVMe-parked entry (0144 + SESSION_REWIND=1).
+        4. concurrent_cached_resume: exact cached resume with omitted max_tokens
+           is admitted immediately while 3 background streams are decoding (0149).
 """
 
 from __future__ import annotations
 
 import argparse
 import collections
+import concurrent.futures
 import glob
 import json
 import os
@@ -249,6 +252,48 @@ def chat_call(url: str, model: str, messages: List[Dict[str, str]], max_tokens: 
     return dt, data
 
 
+def chat_stream_ttft(
+    url: str, model: str, messages: List[Dict[str, str]], max_tokens: Optional[int] = None
+) -> Tuple[float, float, Dict]:
+    payload: Dict = {
+        "model": model,
+        "messages": messages,
+        "temperature": 0.0,
+        "stream": True,
+        "stream_options": {"include_usage": True},
+        "chat_template_kwargs": {"enable_thinking": False},
+    }
+    if max_tokens is not None:
+        payload["max_tokens"] = max_tokens
+    req = urllib.request.Request(
+        f"{url.rstrip('/')}/chat/completions",
+        data=json.dumps(payload).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    t0 = time.monotonic()
+    ttft: Optional[float] = None
+    usage: Dict = {}
+    with urllib.request.urlopen(req, timeout=180) as resp:
+        for raw in resp:
+            line = raw.decode("utf-8", "replace").strip()
+            if not line.startswith("data: "):
+                continue
+            data = line[6:]
+            if data == "[DONE]":
+                break
+            obj = json.loads(data)
+            if obj.get("usage"):
+                usage = obj["usage"]
+            choices = obj.get("choices") or []
+            if choices:
+                delta = choices[0].get("delta") or {}
+                if (delta.get("content") or delta.get("reasoning_content")) and ttft is None:
+                    ttft = time.monotonic() - t0
+    total = time.monotonic() - t0
+    return (ttft if ttft is not None else total), total, {"usage": usage}
+
+
 def make_block(seed_tag: str, words: int) -> str:
     """Deterministic high-entropy text (~1.3-1.5 tokens/word) that won't collide across runs."""
     parts = [f"SESSION_DIAG_TAG={seed_tag}"]
@@ -410,6 +455,46 @@ def cmd_verify(args: argparse.Namespace) -> int:
     print(f"  Shortened rewind Chat R: prompt={pt_r1} (< {pt_r0}) cached={ct_r1} elapsed={dt_r1:.2f}s", flush=True)
     if ct_r1 < int(pt_r1 * 0.85):
         failures.append(f"Scenario 3: NVMe prefix rewind missed (cached={ct_r1} of {pt_r1})")
+
+    # -------------------------------------------------------------------------
+    # Scenario 4: Concurrent 3-stream cached resume with omitted max_tokens (0149)
+    # -------------------------------------------------------------------------
+    print("\n[Scenario 4] Concurrent 3-stream cached resume with omitted max_tokens (0149)", flush=True)
+    chat_c = [
+        {"role": "system", "content": make_block(f"{run_id}_C", 180)},
+        {"role": "user", "content": "Reply with OK."},
+    ]
+    dt_c0, r_c0 = chat_call(url, model, chat_c, max_tokens=8)
+    pt_c0, _ = usage_of(r_c0)
+    chat_c.append({"role": "assistant", "content": "OK"})
+    chat_c_followup = list(chat_c) + [{"role": "user", "content": "Concurrent resume follow-up: reply OK."}]
+    print(f"  Seed Chat C: prompt={pt_c0} elapsed={dt_c0:.2f}s", flush=True)
+
+    bg_prompts = [
+        [{"role": "user", "content": f"({run_id}_bg{i}) Count from 1 to 250, one number per line, no skipping."}]
+        for i in range(3)
+    ]
+    # 2 omitted-max_tokens streams + 1 capped stream = 3 ongoing streams on a 4-lane server
+    with concurrent.futures.ThreadPoolExecutor(max_workers=4) as ex:
+        bg_futs = [
+            ex.submit(chat_stream_ttft, url, model, bg_prompts[0], None),
+            ex.submit(chat_stream_ttft, url, model, bg_prompts[1], None),
+            ex.submit(chat_stream_ttft, url, model, bg_prompts[2], 300),
+        ]
+        time.sleep(1.5)
+        res_fut = ex.submit(chat_stream_ttft, url, model, chat_c_followup, None)
+        ttft_c1, tot_c1, u_c1 = res_fut.result()
+        bg_res = [f.result() for f in bg_futs]
+    pt_c1, ct_c1 = usage_of(u_c1)
+    bg_max_tot = max(r[1] for r in bg_res)
+    print(
+        f"  Concurrent resume Chat C: ttft={ttft_c1:.3f}s total={tot_c1:.3f}s prompt={pt_c1} cached={ct_c1} (bg max={bg_max_tot:.2f}s)",
+        flush=True,
+    )
+    if ct_c1 < int(pt_c0 * 0.9):
+        failures.append(f"Scenario 4: concurrent resume missed cache (cached={ct_c1} vs seed={pt_c0})")
+    if ttft_c1 > 2.5:
+        failures.append(f"Scenario 4: concurrent cached resume TTFT too slow ({ttft_c1:.3f}s > 2.5s; likely queued behind SHORT_RESERVE_LANES)")
 
     print("\n=== Summary ===")
     if failures:

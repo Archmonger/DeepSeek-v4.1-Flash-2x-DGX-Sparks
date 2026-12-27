@@ -1,0 +1,66 @@
+From: Mark Bakhit <archiethemonger@gmail.com>
+Subject: [PATCH] dsv41: 0149 classify SHORT_RESERVE_LANES by uncached prompt tokens only
+
+Patch 0140 defined short_job as `job.n - cached + job.max_new <= p.s.short_max`.
+When a client omits `max_tokens` (as DSH and standard OpenAI chat clients do),
+the server fills `max_new` with `--max-tokens` (262144 by default), causing
+every normal chat request—even an exact-cached resume with < 100 new tokens—to
+be classified as non-short (`!short_job`). With `SHORT_RESERVE_LANES=2` on a
+4-lane server, this capped normal chat concurrency at 2 streams and forced a
+3rd/4th cached resume to sit queued until an active stream finished decoding.
+
+Classify `short_job` by uncached prompt tokens (`job.n - cached <= p.s.short_max`)
+so cached resumes and short prompts take reserved lanes immediately regardless
+of `max_tokens`, while genuine long-prefill prompts (> `short_max` uncached)
+still leave reserved lanes free. Also log `reserve_waits` distinctly in
+`sched_host.zig` instead of mislabeling it as `TF_DSV41_PREFILL_CONCURRENT`.
+
+---
+diff --git a/zig/src/families/deepseek_v41/kv/sched.zig b/zig/src/families/deepseek_v41/kv/sched.zig
+index 00f52c1d..654bed07 100644
+--- a/zig/src/families/deepseek_v41/kv/sched.zig
++++ b/zig/src/families/deepseek_v41/kv/sched.zig
+@@ -176,7 +176,7 @@ pub const Settings = struct {
+     long_prompt: u64 = 32768, // TF_DSV41_LONG_PROMPT / TF_DSV41_PREFILL_CONCURRENT (0: no limit)
+     concurrent: u64 = 1,
+     reserve_lanes: u64 = 0, // TF_DSV41_SHORT_RESERVE_LANES: lanes only short requests may take (0: off)
+-    short_max: u64 = 8000, // TF_DSV41_SHORT_MAX_TOKENS: a short request's uncached prompt plus max_tokens, at most
++    short_max: u64 = 8000, // TF_DSV41_SHORT_MAX_TOKENS: a short request's uncached prompt tokens, at most
+     lanes: u64 = 0, // the server's lanes (set by the host; 0: no reserve)
+     session_min: u64 = 64, // shorter prompts are not snapshotted
+     save_rows: u64 = 0, // TF_DSV41_PREFILL_SAVE_ROWS: a prompt's snapshot every this many rows while it prefills (0: off)
+@@ -438,7 +438,8 @@ pub const Planner = struct {
+         const hit = look.hit;
+         const cached: u64 = if (hit) |h| h.pos else 0;
+         const long = job.n - cached > p.s.long_prompt;
+-        const short_job = p.reserving() and job.n - cached + job.max_new <= p.s.short_max;
++        // Classify by uncached prompt work only (not max_new, which defaults to --max-tokens e.g. 262144 when omitted).
++        const short_job = p.reserving() and job.n - cached <= p.s.short_max;
+         if (!short_job and p.reserving()) {
+             // FIFO among non-short requests: one held this pass holds those behind it; short ones may still pass
+             if (r.held_big) return .skip;
+@@ -883,8 +884,9 @@ test "short reserve: non-short requests leave the reserved lanes to short ones,
+     for (0..3) |i| try std.testing.expect((try p.admit(&r, .{ .key = i, .n = 5000, .max_new = 100, .submitted = 0 }, null, 0, null)) == .admit);
+     // the fourth non-short request is held for the reserve; one behind it keeps its order
+     try std.testing.expect((try p.admit(&r, .{ .key = 3, .n = 5000, .max_new = 100, .submitted = 0 }, null, 0, null)) == .skip);
+-    try std.testing.expect((try p.admit(&r, .{ .key = 4, .n = 10, .max_new = 5000, .submitted = 0 }, null, 0, null)) == .skip);
+-    try std.testing.expect((try p.admit(&r, .{ .key = 5, .n = 200, .max_new = 100, .submitted = 0 }, null, 0, null)) == .admit);
++    try std.testing.expect((try p.admit(&r, .{ .key = 4, .n = 2000, .max_new = 100, .submitted = 0 }, null, 0, null)) == .skip);
++    // a short uncached prompt (even with default max_new=262144) takes the reserved lane immediately
++    try std.testing.expect((try p.admit(&r, .{ .key = 5, .n = 200, .max_new = 262144, .submitted = 0 }, null, 0, null)) == .admit);
+     try std.testing.expectEqual(@as(u64, 1), p.counts.reserve_waits);
+ }
+ 
+diff --git a/zig/src/families/deepseek_v41/sched_host.zig b/zig/src/families/deepseek_v41/sched_host.zig
+index c7767cd0..5269e371 100644
+--- a/zig/src/families/deepseek_v41/sched_host.zig
++++ b/zig/src/families/deepseek_v41/sched_host.zig
+@@ -125,6 +125,8 @@ pub const SchedHost = struct {
+                     log.info("admission: request {x} ({d} prompt tokens) has waited {d:.0} s for the KV pool: {d} pages wanted, {d} free, running requests hold the rest", .{ ask.key, ask.prompt.len, waited, h.want, free });
+                 } else if (c.mem_waits > before.mem_waits) {
+                     log.info("admission: request {x} ({d} prompt tokens) has waited {d:.0} s for the memory floor (TF_DSV41_FLOOR_HARD_GIB)", .{ ask.key, ask.prompt.len, waited });
++                } else if (c.reserve_waits > before.reserve_waits) {
++                    log.info("admission: request {x} ({d} prompt tokens) has waited {d:.0} s for a non-reserved lane (TF_DSV41_SHORT_RESERVE_LANES)", .{ ask.key, ask.prompt.len, waited });
+                 } else log.info("admission: request {x} ({d} prompt tokens) has waited {d:.0} s behind a long prompt prefilling (TF_DSV41_PREFILL_CONCURRENT)", .{ ask.key, ask.prompt.len, waited });
+             },
+             .admit => if (h.waits.done(ask.key, t)) |waited| log.info("admission: request {x} admitted after {d:.1} s", .{ ask.key, waited }),

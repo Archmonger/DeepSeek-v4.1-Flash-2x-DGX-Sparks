@@ -109,7 +109,7 @@ index 3143c392..10145554 100644
 -// MODE 0: gate/up + gateup_epilogue; 1: down + down_combine (OutT the combine's output).
 -template <int CB, int NT, int PD, int LO, int HI, int MODE, typename OutT>
 +// The arrival of a gate/up CTA in the WIDE form: release (its Z) and acquire (the other CTAs') in the one atomic.
-+__device__ __forceinline__ int atomic_add_acq_rel_gpu(int* p, int v) {
++__device__ __forceinline__ int atomic_add_acq_rel_gpu_wide(int* p, int v) {
 +#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 700
 +    int old;
 +    asm volatile("atom.acq_rel.gpu.global.add.s32 %0, [%1], %2;" : "=r"(old) : "l"(p), "r"(v) : "memory");
@@ -243,7 +243,7 @@ index 3143c392..10145554 100644
 +        __syncthreads();
 +        if (threadIdx.x == 0) {
 +            int* tk = a.ticket + ((size_t)u * MT + mtile) * gridDim.x + blockIdx.x;
-+            const int last = atomic_add_acq_rel_gpu(tk, 1) == (int)gridDim.y / MT - 1;   // mats x SK arrivals
++            const int last = atomic_add_acq_rel_gpu_wide(tk, 1) == (int)gridDim.y / MT - 1;   // mats x SK arrivals
 +            if (last) *tk = 0;
 +            last_sh[0] = last;
 +        }

@@ -106,6 +106,7 @@ REASONING_EFFORT="${REASONING_EFFORT:-high}"
 THINKING_BUDGET_LOW="${THINKING_BUDGET_LOW:-0}"
 THINKING_BUDGET_MEDIUM="${THINKING_BUDGET_MEDIUM:-0}"
 LOOP_GUARD="${LOOP_GUARD:-1}"   # 1: tensorfold --loop-guard closes reasoning that repeats itself verbatim
+LOOP_GUARD_STOP="${LOOP_GUARD_STOP:-0}"   # 1: tensorfold --loop-guard-stop finishes where a loop fires instead of forcing </think> and answering (#330)
 # Optional default sampling flags forwarded to `tensorfold-dsv41 serve` (unset: engine defaults)
 TEMPERATURE="${TEMPERATURE:-}"
 TOP_P="${TOP_P:-}"
@@ -129,6 +130,8 @@ IMAGES_MODE="${IMAGES_MODE:-native}"
 GRAMMAR="${GRAMMAR:-1}"
 # 0 (default): keep tool_choice="auto" unconstrained; 1: pass TENSORFOLD_TOOL_GRAMMAR=1 for auto tool grammar enforcement
 TOOL_GRAMMAR="${TOOL_GRAMMAR:-${TENSORFOLD_TOOL_GRAMMAR:-0}}"
+# 0 (default): strip suppressed DSML post-hoc; 1: pass TENSORFOLD_TOOL_NONE_GRAMMAR=1 to block DSML during decode under tool_choice="none" (#336)
+TOOL_NONE_GRAMMAR="${TOOL_NONE_GRAMMAR:-${TENSORFOLD_TOOL_NONE_GRAMMAR:-${TF_DSV41_TOOL_NONE_GRAMMAR:-0}}}"
 # 0 (default): keep unoffered DSML tool invokes as text; 1: pass TENSORFOLD_TOOL_NAME_ALIAS=1 to map unique <prefix>_<name> or synonym matches whose schema fits (#297)
 TOOL_NAME_ALIAS="${TOOL_NAME_ALIAS:-${TENSORFOLD_TOOL_NAME_ALIAS:-0}}"
 SESSIONS="${SESSIONS:-1}"
@@ -147,6 +150,13 @@ SESSION_DELTA="${SESSION_DELTA:-${TF_DSV41_SESSION_DELTA:-1}}"
 # NVMe session persistence tier (1: write/resume under /sessions on both Sparks; 0: RAM-only sessions, no disk writes)
 SESSION_DISK="${SESSION_DISK:-1}"
 SESSION_DISK_GIB="${SESSION_DISK_GIB:-64}"
+# 0164: free disk space (GiB) the session store leaves alone on each Spark (unset = engine's 8; 0 = no check)
+SESSION_DISK_FLOOR_GIB="${SESSION_DISK_FLOOR_GIB:-${TF_DSV41_SESSION_DISK_FLOOR_GIB:-}}"
+# 0169: 0 (engine default): evicted sessions are written synchronously; 1: background writes with restore priority (opt-in)
+SESSION_ASYNC="${SESSION_ASYNC:-${TF_DSV41_SESSION_ASYNC:-}}"
+# The cap above is per identity folder; a new image or cache-relevant setting starts another. Each start keeps this many
+# of the newest folders on each Spark and deletes the rest (session_cache_check in scripts/nodes.sh); all = never delete.
+SESSION_DISK_KEEP="${SESSION_DISK_KEEP:-2}"
 PREFILL_PIECES="${PREFILL_PIECES:-1}"
 PREFILL_DECODE_ROWS="${PREFILL_DECODE_ROWS:-512}"
 # 0099: optional % of an eligible prefill round kept for the oldest admitted prompt (0 = off)
@@ -161,6 +171,8 @@ SHORT_RESERVE_LANES="${SHORT_RESERVE_LANES:-${TF_DSV41_SHORT_RESERVE_LANES:-}}"
 SHORT_MAX_TOKENS="${SHORT_MAX_TOKENS:-${TF_DSV41_SHORT_MAX_TOKENS:-8000}}"
 # 0119: optional share of the time prefill pieces get while other streams decode (above 0, at most 1; unset = the engine's 0.5)
 PREFILL_SHARE="${PREFILL_SHARE:-${TF_DSV41_PREFILL_SHARE:-}}"
+# 0167: 0 = prompt pieces read while nobody decodes owe no debt to later joiners (1 = legacy debt)
+PREFILL_OWE_ALONE="${PREFILL_OWE_ALONE:-${TF_DSV41_PREFILL_OWE_ALONE:-0}}"
 SSE_PACE="${SSE_PACE:-1}"
 ENGRAM_GATE="${ENGRAM_GATE:-1}"
 ENGRAM_WARM="${ENGRAM_WARM:-1}"
@@ -192,6 +204,7 @@ DRAFT_TOPP="${DRAFT_TOPP:-}"
 PF_DENSE_FP8="${PF_DENSE_FP8:-1}"
 PF_MOE_FP8="${PF_MOE_FP8:-0}"
 PF_MOE_BF16_Y="${PF_MOE_BF16_Y:-0}"
+PF_MOE_FP16_Y="${PF_MOE_FP16_Y:-0}"
 PF_ROUTER_TC="${PF_ROUTER_TC:-0}"
 PF_WS_KEEP="${PF_WS_KEEP:-0}"
 PREFETCH_AHEAD="${PREFETCH_AHEAD:-1}"
@@ -225,6 +238,7 @@ LIN2_CLUSTER="${LIN2_CLUSTER:-0}"
 ROUND_GRAPH="${ROUND_GRAPH:-1}"
 ROUND_GRAPH_HEAD="${ROUND_GRAPH_HEAD:-}"
 CALIB="${CALIB:-zig}"
+CALIB_FILE="${CALIB_FILE:-}"
 DEPTH_JOINT="${DEPTH_JOINT:-2}"
 DEPTH_HOST_MS="${DEPTH_HOST_MS:-0.5}"
 DEPTH_FAIR="${DEPTH_FAIR:-0.0}"
@@ -281,6 +295,9 @@ ENGINE_NCCL_TRIM="${ENGINE_NCCL_TRIM:-1}"
 ARENA="${ARENA:-${TF_DSV41_ARENA:-pack}}"
 EX_STACKS="${EX_STACKS:-${TF_DSV41_EX_STACKS:-1}}"
 STREAM_LAZY="${STREAM_LAZY:-${TF_DSV41_STREAM_LAZY:-1}}"
+# STREAM_SEARCH=1: opt-in; long prompts use tools/stream_search/stream_search.cu for the context search instead of the compiled Triton kernel
+# (same keys and scores in every list). prepare.sh compares both on this GPU first; 0 (default) keeps the Triton kernel. Changing it needs prepare.sh.
+STREAM_SEARCH="${STREAM_SEARCH:-0}"
 VISION_EMBED_CACHE_MIB="${VISION_EMBED_CACHE_MIB:-0}"
 VISION_ADAPTIVE_TOKENS="${VISION_ADAPTIVE_TOKENS:-0}"
 _VISION_IDLE_UNLOAD_EXPLICIT=0
@@ -471,6 +488,7 @@ dsv41_engine_env() {
     "TF_DSV41_BIAS_VL=1"
     "TF_DSV41_GRAMMAR=$GRAMMAR"
     "TENSORFOLD_TOOL_GRAMMAR=$TOOL_GRAMMAR"
+    "TENSORFOLD_TOOL_NONE_GRAMMAR=$TOOL_NONE_GRAMMAR"
     "TENSORFOLD_TOOL_NAME_ALIAS=$TOOL_NAME_ALIAS"
     "TF_DSV41_SESSIONS=$SESSIONS"
     "TF_DSV41_SESSION_SLOTS=$SESSION_SLOTS"
@@ -535,6 +553,7 @@ dsv41_engine_env() {
     "TF_DSV41_FLOOR_GIB=$FLOOR_GIB"
     "TF_DSV41_FLOOR_HARD_GIB=$FLOOR_HARD_GIB"
   )
+  [[ -z "$CALIB_FILE" ]] || _out+=("TF_DSV41_CALIB_FILE=$CALIB_FILE")
   [[ -z "$PREPARED_KEY" ]] || _out+=("TF_DSV41_PREPARED_KEY=$PREPARED_KEY")
   [[ -z "${SERVE_DIP_GIB:-${TF_DSV41_SERVE_DIP_GIB:-}}" ]] || _out+=("TF_DSV41_SERVE_DIP_GIB=${SERVE_DIP_GIB:-$TF_DSV41_SERVE_DIP_GIB}")
   [[ -z "$PREFILL_OLDEST_PCT" ]] || _out+=("TF_DSV41_PREFILL_OLDEST_PCT=$PREFILL_OLDEST_PCT")
@@ -542,6 +561,7 @@ dsv41_engine_env() {
   [[ -z "$SHORT_RESERVE_LANES" ]] || _out+=("TF_DSV41_SHORT_RESERVE_LANES=$SHORT_RESERVE_LANES")
   [[ -z "$SHORT_MAX_TOKENS" ]] || _out+=("TF_DSV41_SHORT_MAX_TOKENS=$SHORT_MAX_TOKENS")
   [[ -z "$PREFILL_SHARE" ]] || _out+=("TF_DSV41_PREFILL_SHARE=$PREFILL_SHARE")
+  [[ -z "$PREFILL_OWE_ALONE" ]] || _out+=("TF_DSV41_PREFILL_OWE_ALONE=$PREFILL_OWE_ALONE")
   [[ -z "$POST_BOOT_GIB" ]] || _out+=("TF_DSV41_POST_BOOT_GIB=$POST_BOOT_GIB")
   [[ -z "$SESSION_RESIDENT_GIB" ]] || _out+=("TF_DSV41_SESSION_RESIDENT_GIB=$SESSION_RESIDENT_GIB")
   if [[ "$SESSION_DISK" == 1 ]]; then
@@ -550,7 +570,9 @@ dsv41_engine_env() {
       "TF_DSV41_SESSION_DISK_GIB=$SESSION_DISK_GIB"
       "TF_DSV41_SESSION_DISK_MIN=1024"
     )
+    [[ -z "$SESSION_DISK_FLOOR_GIB" ]] || _out+=("TF_DSV41_SESSION_DISK_FLOOR_GIB=$SESSION_DISK_FLOOR_GIB")
   fi
+  [[ -z "$SESSION_ASYNC" ]] || _out+=("TF_DSV41_SESSION_ASYNC=$SESSION_ASYNC")
   [[ -z "$PF_WS_FLOOR_GIB" ]] || _out+=("TF_DSV41_PF_WS_FLOOR_GIB=$PF_WS_FLOOR_GIB")
   [[ -z "$GRAPH_FLOOR_GIB" ]] || _out+=("TF_DSV41_GRAPH_FLOOR_GIB=$GRAPH_FLOOR_GIB")
   [[ -z "$GRAPHS_MAX" ]] || _out+=("TF_DSV41_GRAPHS_MAX=$GRAPHS_MAX")
@@ -626,8 +648,18 @@ dsv41_engine_env() {
   [[ -z "$PF_DENSE_FP8" ]] || _out+=("TF_DSV41_PF_DENSE_FP8=$PF_DENSE_FP8")
   [[ -z "$PF_MOE_FP8" ]] || _out+=("TF_DSV41_PF_MOE_FP8=$PF_MOE_FP8")
   [[ "$PF_MOE_BF16_Y" != "1" ]] || _out+=("TF_DSV41_PF_MOE_BF16_Y=1")
+  [[ "$PF_MOE_FP16_Y" != "1" ]] || _out+=("TF_DSV41_PF_MOE_FP16_Y=1")
   [[ "$PF_ROUTER_TC" != "1" ]] || _out+=("TF_DSV41_PF_ROUTER_TC=1")
   [[ -z "${ENGRAM_WKV_FP8:-${TF_DSV41_ENGRAM_WKV_FP8:-}}" ]] || _out+=("TF_DSV41_ENGRAM_WKV_FP8=${ENGRAM_WKV_FP8:-$TF_DSV41_ENGRAM_WKV_FP8}")
+  [[ -z "${PREFETCH_LATE:-${TF_DSV41_PREFETCH_LATE:-}}" ]] || _out+=("TF_DSV41_PREFETCH_LATE=${PREFETCH_LATE:-$TF_DSV41_PREFETCH_LATE}")
+  [[ -z "${GM_AHEAD:-${TF_DSV41_GM_AHEAD:-}}" ]] || _out+=("TF_DSV41_GM_AHEAD=${GM_AHEAD:-$TF_DSV41_GM_AHEAD}")
+  [[ -z "${ENGRAM_X8:-${TF_DSV41_ENGRAM_X8:-}}" ]] || _out+=("TF_DSV41_ENGRAM_X8=${ENGRAM_X8:-$TF_DSV41_ENGRAM_X8}")
+  [[ -z "${PREPARED_READERS:-${TF_DSV41_PREPARED_READERS:-}}" ]] || _out+=("TF_DSV41_PREPARED_READERS=${PREPARED_READERS:-$TF_DSV41_PREPARED_READERS}")
+  [[ -z "${ADMIT_READERS:-${TF_DSV41_ADMIT_READERS:-}}" ]] || _out+=("TF_DSV41_ADMIT_READERS=${ADMIT_READERS:-$TF_DSV41_ADMIT_READERS}")
+  [[ -z "${X3LD_EPI_PD_GU:-${TF_DSV41_X3LD_EPI_PD_GU:-}}" ]] || _out+=("TF_DSV41_X3LD_EPI_PD_GU=${X3LD_EPI_PD_GU:-$TF_DSV41_X3LD_EPI_PD_GU}")
+  [[ -z "${X3LD_EPI_GU_WIDE:-${TF_DSV41_X3LD_EPI_GU_WIDE:-}}" ]] || _out+=("TF_DSV41_X3LD_EPI_GU_WIDE=${X3LD_EPI_GU_WIDE:-$TF_DSV41_X3LD_EPI_GU_WIDE}")
+  [[ -z "${X3LD_EPI_GU_FILL:-${TF_DSV41_X3LD_EPI_GU_FILL:-}}" ]] || _out+=("TF_DSV41_X3LD_EPI_GU_FILL=${X3LD_EPI_GU_FILL:-$TF_DSV41_X3LD_EPI_GU_FILL}")
+  [[ -z "${ROUTER_EXACT:-${TF_DSV41_ROUTER_EXACT:-}}" ]] || _out+=("TF_DSV41_ROUTER_EXACT=${ROUTER_EXACT:-$TF_DSV41_ROUTER_EXACT}")
   [[ -z "${CUDA_FUSE_DEC:-${TF_DSV41_CUDA_FUSE_DEC:-}}" ]] || _out+=("TF_DSV41_CUDA_FUSE_DEC=${CUDA_FUSE_DEC:-$TF_DSV41_CUDA_FUSE_DEC}")
   [[ -z "${DEPTH:-}" ]] || _out+=("TF_DSV41_DEPTH=$DEPTH")
   [[ -z "${DRAFT_DEPTH:-}" ]] || _out+=("TF_DSV41_DRAFT_DEPTH=$DRAFT_DEPTH")
@@ -669,6 +701,8 @@ dsv41_engine_env() {
   [[ -z "${ROCE_EXT_VERBS:-${TF_TP_ROCE_EXT_VERBS:-}}" ]] || _out+=("TF_TP_ROCE_EXT_VERBS=${ROCE_EXT_VERBS:-$TF_TP_ROCE_EXT_VERBS}")
   [[ -z "${ROCE_INLINE:-${TF_TP_ROCE_INLINE:-}}" ]] || _out+=("TF_TP_ROCE_INLINE=${ROCE_INLINE:-$TF_TP_ROCE_INLINE}")
   [[ -z "${L2PF_SKIP_IX:-${TF_DSV41_L2PF_SKIP_IX:-}}" ]] || _out+=("TF_DSV41_L2PF_SKIP_IX=${L2PF_SKIP_IX:-$TF_DSV41_L2PF_SKIP_IX}")
+  [[ -z "${TOP_CACHE:-${TF_DSV41_TOP_CACHE:-}}" ]] || _out+=("TF_DSV41_TOP_CACHE=${TOP_CACHE:-$TF_DSV41_TOP_CACHE}")
+  [[ -z "${STREAM_DIRECT:-${TF_DSV41_STREAM_DIRECT:-}}" ]] || _out+=("TF_DSV41_STREAM_DIRECT=${STREAM_DIRECT:-$TF_DSV41_STREAM_DIRECT}")
   [[ -z "${TF_DSV41_BOOT_TRACE:-}" ]] || _out+=("TF_DSV41_BOOT_TRACE=$TF_DSV41_BOOT_TRACE")
   [[ -z "$ARENA" || "$ARENA" == 0 || "$ARENA" == off ]] || _out+=("TF_DSV41_ARENA=$ARENA")
   [[ "$EX_STACKS" != 1 ]] || _out+=("TF_DSV41_EX_STACKS=1")
@@ -702,6 +736,8 @@ engram_rev()      { local rev=$ENGRAM_REVISION; [[ -n "$rev" ]] || rev=$(cat "$(
 
 check_prepared_knobs() {
   [[ "$PREPARED_ONLY" =~ ^[01]$ ]] || die "PREPARED_ONLY must be 0 or 1, not $PREPARED_ONLY"
+  [[ "$STREAM_SEARCH" =~ ^[01]$ ]] || die "STREAM_SEARCH must be 0 or 1, not $STREAM_SEARCH"
+  [[ "$STREAM_SEARCH" != 1 || "$STREAM_RB" == 2 ]] || die "STREAM_SEARCH=1 requires STREAM_RB=2"
   [[ -z "$PREPARED_KEY" || "$PREPARED_KEY" =~ ^[0-9a-fA-F]{64}$ ]] || \
     die "PREPARED_KEY must be a 64-character hex digest, not $PREPARED_KEY"
 }
@@ -717,6 +753,7 @@ model_fingerprint() {
 }
 
 PREPARED_MARKER="$STATE_DIR/prepared"
+STREAM_SEARCH_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/tools/stream_search"
 prepared_state() {
   # A later substitution in the array would mask a failed checkpoint read.
   local fingerprint
@@ -736,6 +773,8 @@ prepared_state() {
      "parallel=$PARALLEL"
      "drafts=$DRAFTS"
      "w=$(worker_host 1)")
+  # The kernel source is part of the assets: a new version has to be compared and swapped in again.
+  [[ "$STREAM_SEARCH" != 1 ]] || f+=("stream_search=$(sha256sum "$STREAM_SEARCH_DIR/stream_search.cu" 2>/dev/null | cut -c1-12)")
   # Segment size changes AOT ring variants. Keep the stock marker byte-for-byte.
   if [[ "$PF_4K" == 1 ]]; then
     f+=("prefill_rows=4096")

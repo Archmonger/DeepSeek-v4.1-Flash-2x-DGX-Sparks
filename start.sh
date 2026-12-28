@@ -23,6 +23,9 @@ esac
 DRY=0; [[ "${DRY_RUN:-0}" == 1 ]] && DRY=1
 [[ "$VISION" =~ ^[01]$ ]] || die "VISION must be 0 or 1"
 [[ "$SESSION_DISK" =~ ^[01]$ ]] || die "SESSION_DISK must be 0 or 1, not $SESSION_DISK"
+[[ -z "$SESSION_ASYNC" || "$SESSION_ASYNC" =~ ^[01]$ ]] || die "SESSION_ASYNC must be 0 or 1, not $SESSION_ASYNC"
+check_nonneg_finite_gib SESSION_DISK_FLOOR_GIB "$SESSION_DISK_FLOOR_GIB"
+[[ -z "$PREFILL_OWE_ALONE" || "$PREFILL_OWE_ALONE" =~ ^[01]$ ]] || die "PREFILL_OWE_ALONE must be 0 or 1, not $PREFILL_OWE_ALONE"
 [[ "$ENGINE_MALLOC_TUNING" =~ ^[01]$ ]] || die "ENGINE_MALLOC_TUNING must be 0 or 1"
 [[ "$ENGINE_NCCL_TRIM" =~ ^[01]$ ]] || die "ENGINE_NCCL_TRIM must be 0 or 1"
 [[ "$VISION_CONTAINER" != "$CONTAINER_NAME" ]] || die "VISION_CONTAINER must differ from CONTAINER_NAME"
@@ -326,13 +329,28 @@ done
 [[ -z "$PREFILL_SHARE" || "$PREFILL_SHARE" =~ ^(0\.[0-9]*[1-9][0-9]*|1(\.0+)?)$ ]] || die "PREFILL_SHARE must be a decimal above 0 and at most 1 (for example 0.65), not $PREFILL_SHARE"
 [[ -z "$LOOKUP_MAX_ROWS" || "$LOOKUP_MAX_ROWS" =~ ^([2-9]|1[0-6])$ ]] || die "LOOKUP_MAX_ROWS must be an integer from 2 to 16, not $LOOKUP_MAX_ROWS"
 check_runtime_memory_knobs
+check_session_disk_knobs
 check_prepared_knobs
+# Rank 0 reads the draft cost table from its /cache mount. Check it before stopping a live pair.
+if [[ -n "$CALIB_FILE" && "${CALIB,,}" != measure && "${CALIB,,}" != default ]]; then
+  [[ "$CALIB_FILE" == /cache/* && "$CALIB_FILE/" != */../* && "$CALIB_FILE" != *[[:cntrl:]]* ]] || \
+    die "CALIB_FILE must be a container path under /cache/"
+  if (( ! DRY )); then
+    table="$RUNTIME_CACHE_DIR/${CALIB_FILE#/cache/}"
+    [[ -f "$table" && -r "$table" && -s "$table" ]] || die "CALIB_FILE needs a readable, non-empty file on the head at $table"
+  fi
+fi
 for v in THINKING_BUDGET_LOW THINKING_BUDGET_MEDIUM; do
   [[ "${!v}" =~ ^(0|[1-9][0-9]{0,9})$ ]] && (( ${!v} <= 4294967295 )) || die "$v must be an integer from 0 to 4294967295, not ${!v}"
 done
 [[ -z "$REASONING_EFFORT" || "$REASONING_EFFORT" =~ ^(low|medium|high|xhigh|max)$ ]] || die "REASONING_EFFORT must be low, medium, high, xhigh or max"
 [[ "$TOOL_GRAMMAR" =~ ^[01]$ ]] || die "TOOL_GRAMMAR must be 0 or 1, not $TOOL_GRAMMAR"
+[[ "$TOOL_NONE_GRAMMAR" =~ ^[01]$ ]] || die "TOOL_NONE_GRAMMAR must be 0 or 1, not $TOOL_NONE_GRAMMAR"
 [[ "$TOOL_NAME_ALIAS" =~ ^[01]$ ]] || die "TOOL_NAME_ALIAS must be 0 or 1, not $TOOL_NAME_ALIAS"
+[[ "$LOOP_GUARD" =~ ^[01]$ ]] || die "LOOP_GUARD must be 0 or 1, not $LOOP_GUARD"
+[[ "$LOOP_GUARD_STOP" =~ ^[01]$ ]] || die "LOOP_GUARD_STOP must be 0 or 1, not $LOOP_GUARD_STOP"
+[[ -z "${ROUTER_EXACT:-${TF_DSV41_ROUTER_EXACT:-}}" || "${ROUTER_EXACT:-${TF_DSV41_ROUTER_EXACT:-}}" =~ ^[01]$ ]] || die "ROUTER_EXACT must be 0 or 1, not ${ROUTER_EXACT:-${TF_DSV41_ROUTER_EXACT:-}}"
+[[ "$LOOP_GUARD_STOP" != 1 || "$LOOP_GUARD" == 1 ]] || die "LOOP_GUARD_STOP=1 requires LOOP_GUARD=1"
 [[ -z "$TEMPERATURE" || "$TEMPERATURE" =~ ^[0-9]+(\.[0-9]+)?$ ]] || die "TEMPERATURE must be a non-negative number, not $TEMPERATURE"
 [[ -z "$TOP_P" || "$TOP_P" =~ ^(0\.[0-9]*[1-9][0-9]*|1(\.0+)?)$ ]] || die "TOP_P must be a decimal above 0 and at most 1, not $TOP_P"
 [[ -z "$TOP_K" || "$TOP_K" =~ ^(0|[1-9][0-9]{0,6})$ ]] || die "TOP_K must be a non-negative integer, not $TOP_K"
@@ -345,6 +363,9 @@ done
 [[ -z "${ROCE_EXT_VERBS:-}" || "$ROCE_EXT_VERBS" =~ ^(0|1)$ ]] || die "ROCE_EXT_VERBS must be 0 or 1, not $ROCE_EXT_VERBS"
 [[ -z "${ROCE_INLINE:-}" || "$ROCE_INLINE" =~ ^(0|[1-9][0-9]{0,4})$ ]] || die "ROCE_INLINE must be a non-negative integer, not $ROCE_INLINE"
 [[ -z "${L2PF_SKIP_IX:-}" || "$L2PF_SKIP_IX" =~ ^(0|1)$ ]] || die "L2PF_SKIP_IX must be 0 or 1, not $L2PF_SKIP_IX"
+[[ -z "${PF_MOE_BF16_Y:-}" || "$PF_MOE_BF16_Y" =~ ^(0|1)$ ]] || die "PF_MOE_BF16_Y must be 0 or 1, not $PF_MOE_BF16_Y"
+[[ -z "${PF_MOE_FP16_Y:-}" || "$PF_MOE_FP16_Y" =~ ^(0|1)$ ]] || die "PF_MOE_FP16_Y must be 0 or 1, not $PF_MOE_FP16_Y"
+[[ "$PF_MOE_BF16_Y" != 1 || "$PF_MOE_FP16_Y" != 1 ]] || warn "both PF_MOE_BF16_Y=1 and PF_MOE_FP16_Y=1 are set; engine prefers FP16 y (set only one; PF_MOE_BF16_Y=1 is recommended)"
 nccl_extra_collect
 check_workers
 need_workers
@@ -358,6 +379,7 @@ SERVE=(tensorfold-dsv41 serve /model --host "$HOST" --port "$PORT" --name "$SERV
 [[ "${THINKING_BUDGET_LOW:-0}" == 0 ]] || SERVE+=(--thinking-budget-low "$THINKING_BUDGET_LOW")
 [[ "${THINKING_BUDGET_MEDIUM:-0}" == 0 ]] || SERVE+=(--thinking-budget-medium "$THINKING_BUDGET_MEDIUM")
 [[ "$LOOP_GUARD" != 1 ]] || SERVE+=(--loop-guard)
+[[ "$LOOP_GUARD_STOP" != 1 ]] || SERVE+=(--loop-guard-stop)
 [[ -z "$TEMPERATURE" ]] || SERVE+=(--temperature "$TEMPERATURE")
 [[ -z "$TOP_P" ]] || SERVE+=(--top-p "$TOP_P")
 [[ -z "$TOP_K" ]] || SERVE+=(--top-k "$TOP_K")
@@ -394,6 +416,19 @@ if (( ! DRY )) && [[ "$MODE" == start ]] && running_here && running_worker 1; th
   state=$(prepared_state) || die "cannot compute prepared_state"
   [[ "$state" == "$(cat "$PREPARED_MARKER" 2>/dev/null)" ]] || \
     die "requested configuration differs from running server; run ./start.sh restart"
+  # Both containers run while the engine still loads, e.g. after a start that was killed: report success only once it answers.
+  auth=()
+  if [[ "$API_KEY" == 1 ]]; then
+    # Never generate a key here: the running server would refuse it.
+    [[ -r "$API_KEY_FILE" ]] || die "cannot read $API_KEY_FILE, the running server's API key; restore it or run ./start.sh restart"
+    auth=(-H "@$(api_header_file)")
+  fi
+  start=$SECONDS
+  until curl -sf --max-time 5 "${auth[@]}" "$URL/v1/models" >/dev/null 2>&1; do
+    running_here && running_worker 1 || die "a rank exited before the server answered; run ./start.sh restart"
+    (( SECONDS - start < WAIT_TIMEOUT )) || die "both containers run but the server did not answer in ${WAIT_TIMEOUT}s (WAIT_TIMEOUT); run ./start.sh restart"
+    sleep 5
+  done
   log "$CONTAINER_NAME is already running on both Sparks (port $PORT). Use ./start.sh restart or ./stop.sh."
   exit 0
 fi
@@ -461,6 +496,7 @@ if (( ! DRY )); then
       die "only $g GiB memory available on $(worker_host 1), $MIN_AVAIL_GIB GiB needed (MIN_AVAIL_GIB=0 skips this check)"
     fi
   fi
+  session_cache_check
   memguard_start
 fi
 vision_resolve_auto

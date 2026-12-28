@@ -42,6 +42,14 @@ WORKER=user@192.0.2.2          # SSH target of the second Spark (key-based: ssh-
 # ARENA=pack                     # pack ~3,090 permanent boot GPU buffers into 1 contiguous mapping
 # EX_STACKS=1                    # read routed+shared expert suh/svh stacks in place (~0.55 GiB GPU RAM saved/Spark)
 # STREAM_LAZY=1                  # allocate 256 MiB 1M-ctx stream top-k scratch only during streaming prefills
+# PREFETCH_LATE=1                # ask for the next piece's Engram rows behind the running piece's launches: a prompt is read faster beside a reply being written (default 0; same bits)
+# GM_AHEAD=1                     # the expert kernels that read a prompt fetch their weights into L2 ahead of use (default 0; same bits)
+# ENGRAM_X8=1                    # Engram matrices also in 8 bits, every value exact, for windows of 2-16 rows (default 0; same bits, checked at every start; ~157 MB/rank)
+# PREPARED_READERS=4             # threads that read one prepared file, straight from the drive (1, 2, 4, 8, 16; default 1: through the page cache)
+# ADMIT_READERS=16               # threads that check every quantized group's codebook mark at a start (1, 2, 4, 8, 16; default 1)
+# X3LD_EPI_PD_GU=2 X3LD_EPI_GU_WIDE=1 X3LD_EPI_GU_FILL=4   # gate/up half of the fused expert kernel: read ahead, wide form, idle blocks fetch the down half (default off; same bits)
+# STREAM_SEARCH=0                # opt-in (1: faster context search for long prompts; needs prepare.sh)
+# ROUTER_EXACT=0                 # 0: previous prefill router path; 1 (default): bit-exact 2D-tiled router GEMM
 
 # Optional prompt segment size in rows. Leave unset for the engine default.
 # Use multiples of 16 from 32 to 2048 (4096 only with PF_4K=1).
@@ -49,10 +57,22 @@ WORKER=user@192.0.2.2          # SSH target of the second Spark (key-based: ssh-
 # and sync them on both nodes. Do not skip preparation with PREPARE=0.
 # PREFILL_ROWS=1024
 
+# Optional narrow-y routed MoE prefill output (0172; both default 0 = bit-exact FP32 y).
+# Halves routed down2 -> combine_add DRAM traffic on the default FP16 x3gm3 path (PF_MOE_FP8=0):
+# ~+2.0% 100K cold prefill and -3.2% to -3.8% 195K needle latency with 0 B extra VRAM and 0 decode regression,
+# but NOT bit-exact (greedy/batch reproducibility drifts; passes validate.py, toolcheck.py, and 195K needle).
+# If opting in, prefer PF_MOE_BF16_Y=1 (same exponent range as FP32, no FP16 65,504 overflow ceiling). Set only one.
+# PF_MOE_BF16_Y=0
+# PF_MOE_FP16_Y=0
+
 # Prefix KV cache / sessions across all live slots (default: on when SESSIONS=1).
 # SESSIONS=1
+# Evicted chats go to NVMe in the background (engine default 1); 0 = finish each write first.
+# SESSION_ASYNC=0
 # SESSION_SLOTS=1
 # SESSION_DISK=1                 # 0: RAM-only sessions (leaves TF_DSV41_SESSION_DISK unset and skips /sessions mount; default 1 writes unencrypted token IDs under /sessions that persist across ./stop.sh)
+# SESSION_DISK_GIB=64            # per-identity-folder NVMe session cap in GiB
+# SESSION_DISK_KEEP=2            # newest session identity folders kept on each Spark at start (1..999 or all)
 # SESSION_RESIDENT_GIB=          # optional cap in GiB on idle KV sessions (unset: unlimited, 0: none idle)
 # SESSION_REWIND=1               # an edited or shortened chat resumes where it changed (0: read again from an older state or the start)
 # SESSION_SKIP_COVERED=1         # drop covered intermediate turns instead of parking redundant full snapshots to NVMe (0 disables)
@@ -83,3 +103,6 @@ WORKER=user@192.0.2.2          # SSH target of the second Spark (key-based: ssh-
 # Optional: Hugging Face cache / token (used by prepare.sh to download 1214 Engram shards 47 & 48).
 # HF_CACHE=$HOME/.cache/huggingface
 # HF_TOKEN=hf_...
+
+# Optional: native build parallelism for zig/Dockerfile (default 4; lower to 1 on a serving host, raise on a big builder).
+# BUILD_JOBS=4

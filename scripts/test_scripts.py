@@ -2076,7 +2076,7 @@ echo "disk 1 1 $(( (free - n * per) * 1048576 )) 1% /"
 
 
 class NarrowMoeYKnobs(StartRestart):
-    """PF_MOE_BF16_Y and PF_MOE_FP16_Y default-off forwarding, validation, and conflict warning (0159)."""
+    """PF_MOE_BF16_Y and PF_MOE_FP16_Y default-off forwarding, validation, and conflict warning (0172)."""
 
     def env_map(self, extra=None):
         code, out = self.bash('dsv41_engine_env E\nprintf "%s\\n" "${E[@]}"', extra)
@@ -2130,9 +2130,18 @@ class EngramX8Knobs(StartRestart):
                     self.assertEqual(out.count(f"{key}={value}"), 2, out)
 
 
+class BuildJobsValidation(ScriptTest):
+    def test_prepare_rejects_non_positive_build_jobs(self):
+        for bad in ("0", "-1", "yes", "4.5"):
+            with self.subTest(value=bad):
+                code, out = self.run_script(["scripts/prepare.sh"], {"BUILD_JOBS": bad})
+                self.assertNotEqual(code, 0, out)
+                self.assertIn("BUILD_JOBS must be a positive integer", out)
+
+
 class MergeControls(ScriptTest):
     def test_opt_in_forwarding(self):
-        for short in ['TOP_CACHE', 'STREAM_DIRECT']:
+        for short in ['TOP_CACHE', 'STREAM_DIRECT', 'ROUTER_EXACT']:
             full = "TF_DSV41_" + short
             on, off = {
                 "CALIB_FILE": ("/cache/calib/one.json", "/cache/calib/two.json"),
@@ -2145,6 +2154,12 @@ class MergeControls(ScriptTest):
                     self.assertEqual(code, 0, out)
                     self.assertEqual([s for s in out.splitlines() if s.startswith(full + "=")],
                                      [] if value is None else [full + "=" + value])
+
+    def test_router_exact_rejects_invalid_values(self):
+        for bad in ("2", "yes", "-1"):
+            code, out = self.run_script(["start.sh"], {"DRY_RUN": "1", "ROUTER_EXACT": bad})
+            self.assertNotEqual(code, 0, out)
+            self.assertIn("ROUTER_EXACT must be 0 or 1", out)
 
 
 if __name__ == "__main__":

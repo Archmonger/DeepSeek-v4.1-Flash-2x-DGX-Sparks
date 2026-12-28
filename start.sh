@@ -349,6 +349,7 @@ done
 [[ "$TOOL_NAME_ALIAS" =~ ^[01]$ ]] || die "TOOL_NAME_ALIAS must be 0 or 1, not $TOOL_NAME_ALIAS"
 [[ "$LOOP_GUARD" =~ ^[01]$ ]] || die "LOOP_GUARD must be 0 or 1, not $LOOP_GUARD"
 [[ "$LOOP_GUARD_STOP" =~ ^[01]$ ]] || die "LOOP_GUARD_STOP must be 0 or 1, not $LOOP_GUARD_STOP"
+[[ -z "${ROUTER_EXACT:-${TF_DSV41_ROUTER_EXACT:-}}" || "${ROUTER_EXACT:-${TF_DSV41_ROUTER_EXACT:-}}" =~ ^[01]$ ]] || die "ROUTER_EXACT must be 0 or 1, not ${ROUTER_EXACT:-${TF_DSV41_ROUTER_EXACT:-}}"
 [[ "$LOOP_GUARD_STOP" != 1 || "$LOOP_GUARD" == 1 ]] || die "LOOP_GUARD_STOP=1 requires LOOP_GUARD=1"
 [[ -z "$TEMPERATURE" || "$TEMPERATURE" =~ ^[0-9]+(\.[0-9]+)?$ ]] || die "TEMPERATURE must be a non-negative number, not $TEMPERATURE"
 [[ -z "$TOP_P" || "$TOP_P" =~ ^(0\.[0-9]*[1-9][0-9]*|1(\.0+)?)$ ]] || die "TOP_P must be a decimal above 0 and at most 1, not $TOP_P"

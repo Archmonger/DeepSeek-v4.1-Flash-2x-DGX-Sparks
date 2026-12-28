@@ -20,7 +20,7 @@ index 2e03a99b..ddd40a81 100644
  | `TF_DSV41_ENGRAM_WARM` | 0 or 1 |
  | `TF_DSV41_PREFILL_SAVE_ROWS` | 0 or a multiple of 16 of at least 64: a prefilling prompt's snapshot every this many rows, each replacing the last (a cut-off or failed prefill resumes from it; unset: 0, off) |
  | `TF_DSV41_SESSION_MARKS` | 0 or 1 (1 keeps up to two more prompt snapshots: the system block's cuts and a rewind point near the end; unset or blank: 0) |
-+| `TF_DSV41_SESSION_ASYNC` | 0 or 1 (1 writes saved sessions to NVMe in the background, 0 while the evicting request waits; unset or blank: 1) |
++| `TF_DSV41_SESSION_ASYNC` | 0 or 1 (1 writes saved sessions to NVMe in the background, 0 while the evicting request waits; unset or blank: 0) |
  | `TF_DSV41_STALL_EXIT_S` | whole watchdog seconds from 0 to 18446744073 (unset: no stall watchdog; blank refused) |
  | `TF_DSV41_GM_AHEAD` | 0 or 1 (default 0). 1: the expert kernels that read a prompt ask for their weights 4 (gate/up) and 8 (down) stages ahead, into the GPU's L2 (`cp.async.bulk.prefetch.L2`, sm_90 and later); on a Spark's GB10 a layer's experts take 20 % less time. The same bits. Needs `TF_DSV41_GM_V3=1`; the 128-member gate/up of `TF_DSV41_GM_GU2` has no such kernel |
  | `TF_DSV41_GM_GU2` | 0 or 1 |
@@ -143,9 +143,9 @@ index a6b0ac4f..5e301f09 100644
      staging_mib: u32 = 128,
      skip_covered: bool = false,
      delta: bool = false,
-+    /// TF_DSV41_SESSION_ASYNC (default 1): NVMe writes run on the tier thread and no request waits for them, unless it
++    /// TF_DSV41_SESSION_ASYNC (default 0): NVMe writes run on the tier thread and no request waits for them, unless it
 +    /// needs their pool pages; 0 writes them where the plan evicts
-+    async_io: bool = true,
++    async_io: bool = false,
      /// TF_DSV41_SESSION_SLOTS=1: the store with several live slots too (default off)
      several: bool = false,
      /// TF_DSV41_SESSION_REWIND=1: a prompt that parts from a longer entry resumes inside it (replay mode; default off)
@@ -252,7 +252,7 @@ index a0922774..b69e784f 100644
      .{ .name = "TF_DSV41_PF_WS_SHARE", .scope = .dsv41, .kind = .flag, .forms = "0 or 1" },
      .{ .name = "TF_DSV41_SESSION_SKIP_COVERED", .scope = .dsv41, .kind = .flag, .trim = " ", .forms = "0 or 1" },
      .{ .name = "TF_DSV41_SESSION_DELTA", .scope = .dsv41, .kind = .flag, .trim = " ", .forms = "0 or 1" },
-+    .{ .name = "TF_DSV41_SESSION_ASYNC", .scope = .dsv41, .kind = .flag, .trim = " ", .forms = "0 or 1 (1 writes saved sessions to NVMe in the background, 0 while the evicting request waits; unset or blank: 1)" },
++    .{ .name = "TF_DSV41_SESSION_ASYNC", .scope = .dsv41, .kind = .flag, .trim = " ", .forms = "0 or 1 (1 writes saved sessions to NVMe in the background, 0 while the evicting request waits; unset or blank: 0)" },
      .{ .name = "TF_DSV41_SESSION_SLOTS", .scope = .dsv41, .kind = .flag, .trim = " ", .forms = "0 or 1" },
      .{ .name = "TF_DSV41_ENGRAM_QD", .scope = .dsv41, .kind = .u32, .forms = "a whole reader-thread count from 0 to 4294967295 (0 reads serially)" },
      .{ .name = "TF_DSV41_ENGRAM_READERS", .scope = .dsv41, .kind = .u32, .max = 32, .forms = "a whole reader-thread count from 0 to 32 (0 reads serially)" },

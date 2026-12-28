@@ -49,6 +49,7 @@ WORKER=user@192.0.2.2          # SSH target of the second Spark (key-based: ssh-
 # ADMIT_READERS=16               # threads that check every quantized group's codebook mark at a start (1, 2, 4, 8, 16; default 1)
 # X3LD_EPI_PD_GU=2 X3LD_EPI_GU_WIDE=1 X3LD_EPI_GU_FILL=4   # gate/up half of the fused expert kernel: read ahead, wide form, idle blocks fetch the down half (default off; same bits)
 # STREAM_SEARCH=0                # opt-in (1: faster context search for long prompts; needs prepare.sh)
+# ROUTER_EXACT=0                 # 0: previous prefill router path; 1 (default): bit-exact 2D-tiled router GEMM
 
 # Optional prompt segment size in rows. Leave unset for the engine default.
 # Use multiples of 16 from 32 to 2048 (4096 only with PF_4K=1).
@@ -56,7 +57,7 @@ WORKER=user@192.0.2.2          # SSH target of the second Spark (key-based: ssh-
 # and sync them on both nodes. Do not skip preparation with PREPARE=0.
 # PREFILL_ROWS=1024
 
-# Optional narrow-y routed MoE prefill output (0159; both default 0 = bit-exact FP32 y).
+# Optional narrow-y routed MoE prefill output (0172; both default 0 = bit-exact FP32 y).
 # Halves routed down2 -> combine_add DRAM traffic on the default FP16 x3gm3 path (PF_MOE_FP8=0):
 # ~+2.0% 100K cold prefill and -3.2% to -3.8% 195K needle latency with 0 B extra VRAM and 0 decode regression,
 # but NOT bit-exact (greedy/batch reproducibility drifts; passes validate.py, toolcheck.py, and 195K needle).

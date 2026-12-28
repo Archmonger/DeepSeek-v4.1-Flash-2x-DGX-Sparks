@@ -150,9 +150,9 @@ SESSION_DELTA="${SESSION_DELTA:-${TF_DSV41_SESSION_DELTA:-1}}"
 # NVMe session persistence tier (1: write/resume under /sessions on both Sparks; 0: RAM-only sessions, no disk writes)
 SESSION_DISK="${SESSION_DISK:-1}"
 SESSION_DISK_GIB="${SESSION_DISK_GIB:-64}"
-# 0152: free disk space (GiB) the session store leaves alone on each Spark (unset = engine's 8; 0 = no check)
+# 0164: free disk space (GiB) the session store leaves alone on each Spark (unset = engine's 8; 0 = no check)
 SESSION_DISK_FLOOR_GIB="${SESSION_DISK_FLOOR_GIB:-${TF_DSV41_SESSION_DISK_FLOOR_GIB:-}}"
-# 0157: 1 (engine default): evicted sessions are written to NVMe in the background with restore priority; 0: synchronous
+# 0169: 0 (engine default): evicted sessions are written synchronously; 1: background writes with restore priority (opt-in)
 SESSION_ASYNC="${SESSION_ASYNC:-${TF_DSV41_SESSION_ASYNC:-}}"
 # The cap above is per identity folder; a new image or cache-relevant setting starts another. Each start keeps this many
 # of the newest folders on each Spark and deletes the rest (session_cache_check in scripts/nodes.sh); all = never delete.
@@ -171,7 +171,7 @@ SHORT_RESERVE_LANES="${SHORT_RESERVE_LANES:-${TF_DSV41_SHORT_RESERVE_LANES:-}}"
 SHORT_MAX_TOKENS="${SHORT_MAX_TOKENS:-${TF_DSV41_SHORT_MAX_TOKENS:-8000}}"
 # 0119: optional share of the time prefill pieces get while other streams decode (above 0, at most 1; unset = the engine's 0.5)
 PREFILL_SHARE="${PREFILL_SHARE:-${TF_DSV41_PREFILL_SHARE:-}}"
-# 0155: 0 = prompt pieces read while nobody decodes owe no debt to later joiners (1 = legacy debt)
+# 0167: 0 = prompt pieces read while nobody decodes owe no debt to later joiners (1 = legacy debt)
 PREFILL_OWE_ALONE="${PREFILL_OWE_ALONE:-${TF_DSV41_PREFILL_OWE_ALONE:-0}}"
 SSE_PACE="${SSE_PACE:-1}"
 ENGRAM_GATE="${ENGRAM_GATE:-1}"
@@ -659,6 +659,7 @@ dsv41_engine_env() {
   [[ -z "${X3LD_EPI_PD_GU:-${TF_DSV41_X3LD_EPI_PD_GU:-}}" ]] || _out+=("TF_DSV41_X3LD_EPI_PD_GU=${X3LD_EPI_PD_GU:-$TF_DSV41_X3LD_EPI_PD_GU}")
   [[ -z "${X3LD_EPI_GU_WIDE:-${TF_DSV41_X3LD_EPI_GU_WIDE:-}}" ]] || _out+=("TF_DSV41_X3LD_EPI_GU_WIDE=${X3LD_EPI_GU_WIDE:-$TF_DSV41_X3LD_EPI_GU_WIDE}")
   [[ -z "${X3LD_EPI_GU_FILL:-${TF_DSV41_X3LD_EPI_GU_FILL:-}}" ]] || _out+=("TF_DSV41_X3LD_EPI_GU_FILL=${X3LD_EPI_GU_FILL:-$TF_DSV41_X3LD_EPI_GU_FILL}")
+  [[ -z "${ROUTER_EXACT:-${TF_DSV41_ROUTER_EXACT:-}}" ]] || _out+=("TF_DSV41_ROUTER_EXACT=${ROUTER_EXACT:-$TF_DSV41_ROUTER_EXACT}")
   [[ -z "${CUDA_FUSE_DEC:-${TF_DSV41_CUDA_FUSE_DEC:-}}" ]] || _out+=("TF_DSV41_CUDA_FUSE_DEC=${CUDA_FUSE_DEC:-$TF_DSV41_CUDA_FUSE_DEC}")
   [[ -z "${DEPTH:-}" ]] || _out+=("TF_DSV41_DEPTH=$DEPTH")
   [[ -z "${DRAFT_DEPTH:-}" ]] || _out+=("TF_DSV41_DRAFT_DEPTH=$DRAFT_DEPTH")

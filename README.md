@@ -11,10 +11,10 @@
   <a href="https://x.com/MiaAI_lab" target="_blank" rel="noopener noreferrer" style="display:inline-block;margin:0 8px;vertical-align:middle;"><img src="https://img.shields.io/badge/Follow%20me%20on%20X-000000?style=for-the-badge&logo=x&logoColor=white" alt="Follow Mia on X" height="28" style="height:28px;width:auto;vertical-align:middle;border:0;" /></a>
 </p>
 
-Serve **DeepSeek-V4.1-Flash** (`EXL3 1.7.1`, `mul1` codebook, `2.92 bpw`) on two NVIDIA DGX Sparks (GB10 `sm_121`, 128 GB unified memory each, linked via dual-rail 200 GbE ConnectX-7 RoCEv2) through an OpenAI-compatible API, using upstream [TensorFold](https://github.com/ashhart/TensorFold) (`dsv41-serve`) with GB10/TP2 optimization patches (`zig/patches-upstream/0001`–`0149`).
+Serve **DeepSeek-V4.1-Flash** (`EXL3 1.7.1`, `mul1` codebook, `2.92 bpw`) on two NVIDIA DGX Sparks (GB10 `sm_121`, 128 GB unified memory each, linked via dual-rail 200 GbE ConnectX-7 RoCEv2) through an OpenAI-compatible API, using upstream [TensorFold](https://github.com/ashhart/TensorFold) (`dsv41-serve`) with GB10/TP2 optimization patches (`zig/patches-upstream/0001`–`0181`).
 
 - **API:** OpenAI-compatible & Anthropic Messages at `http://<head>:8888/v1` (thinking on/off, tool calling, OpenAI `prediction` copy-drafting, 1214 `tokenize_prompt` control-token boundaries, **vision up to 50 images + video (`video_url`)**, DSpark speculative decoding).
-- **Engine:** Upstream [ashhart/TensorFold](https://github.com/ashhart/TensorFold) (`83b5b7f1`, Zig 0.17.0, `sm_121`) + 148 CUDA/Zig patches (`zig/patches-upstream/0001`–`0149`, no `0089`; `0001`–`0135` are upstream v1.6.1; `0136`–`0140` and `0144`–`0149` are this fork's: `0136` tool-call wrapper recovery, `0137` prefill checkpoints and keep-on-cancel, `0138`–`0139` `logprobs`/`prompt_logprobs`, `0140` short-request lane reserve, `0144` prefix-only NVMe restore for `SESSION_REWIND`, `0145` `O_DIRECT` reusable slab reader for prepared weights, `0146` `trimRam` covered-first eviction & 512-entry removed ring, `0147` SM121 `router_gemv` launch contracts & host unit test sync, `0148` batch-invariant zero-workspace `plain_blas` for decode `M<=64`, `0149` classify `SHORT_RESERVE_LANES` by uncached prompt tokens only; `0141`–`0143` are upstream PRs #315, #317 and #316, not yet in upstream main), TP=2 (one rank per Spark) + GPU vision/video sidecar (`dsv41-vision` on rank 0).
+- **Engine:** Upstream [ashhart/TensorFold](https://github.com/ashhart/TensorFold) (`83b5b7f1`, Zig 0.17.0, `sm_121`) + 180 CUDA/Zig patches (`zig/patches-upstream/0001`–`0181`, no `0089`; `0001`–`0135` are upstream v1.6.1; `0136`–`0140` and `0144`–`0149` are this fork's: `0136` tool-call wrapper recovery, `0137` prefill checkpoints and keep-on-cancel, `0138`–`0139` `logprobs`/`prompt_logprobs`, `0140` short-request lane reserve, `0144` prefix-only NVMe restore for `SESSION_REWIND`, `0145` `O_DIRECT` reusable slab reader for prepared weights, `0146` `trimRam` covered-first eviction & 512-entry removed ring, `0147` SM121 `router_gemv` launch contracts & host unit test sync, `0148` batch-invariant zero-workspace `plain_blas` for decode `M<=64`, `0149` classify `SHORT_RESERVE_LANES` by uncached prompt tokens only; `0141`–`0143` are upstream PRs #315, #317 and #316, not yet in upstream main; `0150`–`0181` are upstream PRs merged in the 2026-12-28 sync, see CHANGELOG), TP=2 (one rank per Spark) + GPU vision/video sidecar (`dsv41-vision` on rank 0).
 - **Total KV Cache:** **1,572,864 tokens (1.5M) shared FP8 MLA KV pool** (`fp8_bf16`, replicated `KV_SPLIT=0` (default): `1,790 B/token`, `2.62 GiB/rank`; split `KV_SPLIT=1`: `1,060 B/token`, `1.55 GiB/rank`) with **1,048,576 tokens (1M) native max context per stream** across up to **4 concurrent streams** (`PARALLEL=4`), leaving **`~7.8–11.5 GiB` free RAM per Spark after load** (including GPU vision sidecar, with `v1.5.2` memory reclaim defaults).
 - **Versions:** `main` / tag `v1214` serves **DeepSeek-V4.1-Flash-1214** (`mul1` EXL3); for the older **1017** checkpoint (`mcg` EXL3), use `git checkout v1017` (or branch `1017`).
 - **One command:** `./start.sh` prepares and starts both ranks; `./stop.sh` stops both cleanly.
@@ -83,7 +83,7 @@ cp scripts/local.sh.example scripts/local.sh
 # Download the EXL3 mul1 checkpoint (198 GiB) to MODEL_DIR on the head; prepare.sh does not fetch it, only syncs it to the worker
 hf download Mia-AiLab/DeepSeek-V4.1-Flash-1214-EXL3-v3-2.9bpw \
   --local-dir ~/models/hf/DeepSeek-V4.1-Flash-1214-EXL3-v3-2.9bpw
-./scripts/prepare.sh   # builds Docker image (0001-0149), syncs weights, downloads (~189 GiB) and packs Engram, generates sm_121 AOT assets
+./scripts/prepare.sh   # builds Docker image (0001-0181), syncs weights, downloads (~189 GiB) and packs Engram, generates sm_121 AOT assets
 ./start.sh             # launches rank 1 on worker, rank 0 on head, runs smoke test
 
 # Or serve the DERISKED EXL3 variant (reuses the same packed Engram shards):
@@ -247,9 +247,9 @@ Settings load in order: environment → `scripts/local.sh` → `.env` → defaul
 | `SESSION_DISK_GIB` | `64` | NVMe space (GiB) under `/sessions` for spilled session state (`TF_DSV41_SESSION_DISK_GIB`) |
 | `SESSION_DISK` | `1` | NVMe session tier (`1`: mounts `/sessions` on both Sparks; `.tfs` files store unencrypted prompt token IDs and persist across `./stop.sh`; `0` keeps sessions RAM-only with no disk writes or `/sessions` mount) |
 | `SESSION_DISK_KEEP` | `2` | Startup folder retention (`2` newest identity folders kept on each Spark while both ranks are stopped; deletes older ones, and more down to 1 if a full new folder plus 8 GiB headroom would not fit; `all` disables deletion) |
-| `SESSION_DISK_FLOOR_GIB` | unset (`8`) | Free space in GiB that the session store leaves alone on each Spark (`0152`). Below it, or when the disk is full, a chat is dropped from the cache instead of failing the request (`0`: no check) |
-| `SESSION_ASYNC` | unset (`1`) | Chats evicted from RAM are written to NVMe in the background, and a chat being resumed is read before queued writes (`0157`, `0158`). `0`: each write finishes before the request that caused it goes on |
-| `PREFILL_OWE_ALONE` | `0` | `0`: prompt pieces read while no other stream is decoding owe no fairness debt to streams that join later (`0155`); `1`: legacy behavior |
+| `SESSION_DISK_FLOOR_GIB` | unset (`8`) | Free space in GiB that the session store leaves alone on each Spark (`0164`). Below it, or when the disk is full, a chat is dropped from the cache instead of failing the request (`0`: no check) |
+| `SESSION_ASYNC` | unset (`0`) | `1` (opt-in): chats evicted from RAM are written to NVMe in the background, and a chat being resumed is read before queued writes (`0169`, `0170`). `0` (default): each write finishes before the request that caused it goes on. Background writes trade crash durability and I/O contention for lower eviction latency |
+| `PREFILL_OWE_ALONE` | `0` | `0`: prompt pieces read while no other stream is decoding owe no fairness debt to streams that join later (`0167`); `1`: legacy behavior |
 | `SESSION_REWIND` | `1` | `0143`+`0144`: a prompt that changed in the middle (edited, shortened or forked chat) resumes at the page where it parts from a saved RAM or NVMe state, after re-running 2,672 rows, instead of being read again from an older state or the start; only used when it saves more than twice those rows; `0` disables |
 | `SESSION_SKIP_COVERED` | `1` | Drop already-covered intermediate turns from RAM instead of parking redundant full snapshots to NVMe (`TF_DSV41_SESSION_SKIP_COVERED`; with `0146`, `trimRam` drops covered turns before evicting uncovered idle chats) |
 | `SESSION_DELTA` | `1` | Park growing conversations as NVMe deltas stacked on their restored base file (`TF_DSV41_SESSION_DELTA`; `0` writes full standalone `.tfs` files) |
@@ -294,8 +294,9 @@ Settings load in order: environment → `scripts/local.sh` → `.env` → defaul
 | `EXPERT_TOPP` | `0.85` | MoE top-p expert pruning (lossy; set empty `EXPERT_TOPP=` for full unpruned routing) |
 | `PF_DENSE_FP8` | `1` | Native `sm_121` FP8 E4M3 Tensor Core (`QMMA.16832`) EXL3 `mul1` dense prefill (`M >= 128`, `K2=10/12`; lossy, not bit-exact; `0` restores FP16 dense prefill) |
 | `PF_MOE_FP8` | `0` | Opt-in `0129` native `sm_89+`/`sm_121` FP8 Tensor Core (`QMMA.16832`) routed MoE EXL3 prefill (`TF_DSV41_PF_MOE_FP8`, all 7 widths `K2 ∈ {3,4,5,6,7,8,10}`; requires `GM_V2 != 0`) |
-| `PF_MOE_BF16_Y`, `PF_MOE_FP16_Y` | `0`, `0` | Opt-in narrow `y` (`2 B` instead of `4 B` FP32) for routed MoE prefill `down2` → `combine_add` (`0159`, `PF_MOE_BF16_Y` also covers `0130` BF16 output + `combine_add_bf16`; decoupled from `PF_MOE_FP8=1` on the default FP16 `x3gm3` path; `+2.0%` 100K cold prefill / `-3.2%..-3.8%` 195K needle, `0 B` extra VRAM, **not bit-exact** — prefer `PF_MOE_BF16_Y=1`; see [Opt-in Narrow-`y` MoE Prefill](#opt-in-narrow-y-moe-prefill-pf_moe_bf16_y--pf_moe_fp16_y)) |
+| `PF_MOE_BF16_Y`, `PF_MOE_FP16_Y` | `0`, `0` | Opt-in narrow `y` (`2 B` instead of `4 B` FP32) for routed MoE prefill `down2` → `combine_add` (`0172`, `PF_MOE_BF16_Y` also covers `0130` BF16 output + `combine_add_bf16`; decoupled from `PF_MOE_FP8=1` on the default FP16 `x3gm3` path; `+2.0%` 100K cold prefill / `-3.2%..-3.8%` 195K needle, `0 B` extra VRAM, **not bit-exact** — prefer `PF_MOE_BF16_Y=1`; see [Opt-in Narrow-`y` MoE Prefill](#opt-in-narrow-y-moe-prefill-pf_moe_bf16_y--pf_moe_fp16_y)) |
 | `PF_ROUTER_TC` | `0` | Opt-in `0130`: cuBLASLt BF16→FP32 Tensor Core prefill MoE router |
+| `ROUTER_EXACT` | unset (`1`) | `1` (default): bit-exact 2D-tiled FP32 SIMT prefill MoE router GEMM, same router logits as the old path (`0168`); `0` uses the previous path. Active when `PF_ROUTER_TC=0` |
 | `PF_WS_KEEP` | `0` | Opt-in `0130`: keep the 4K prefill workspace allocated (`PF_WS_FLOOR_GIB` guard) |
 | `PREFILL_ROWS` | unset | Optional prompt segment size for asset generation and both ranks. Use multiples of 16 from 32 to 2048, or 4096 with `PF_4K=1`. Changing this can change which Triton kernels are needed. Leave preparation on automatic and use `./start.sh restart` to rebuild missing kernels. |
 | `ENGRAM_WKV_FP8` | `0` | Opt-in `0132` FP8 E4M3 `engram.wkv` (`1` for `2×` Engram decode, `-157 MB/rank`; default `0` keeps BF16) |
@@ -376,7 +377,7 @@ If 5–6 clients work at once (for example coding agents with subagents), set `P
 
 ### Opt-in Narrow-`y` MoE Prefill (`PF_MOE_BF16_Y` / `PF_MOE_FP16_Y`)
 
-By default (`PF_MOE_BF16_Y=0`, `PF_MOE_FP16_Y=0`), routed MoE prefill writes `down2` output `y` in FP32 (`4 B/elem`) and reads it back in `combine_add`, keeping prefill bit-exact against reference. Patch `0159` decouples BF16/FP16 routed `y` from `PF_MOE_FP8=1` and adds dedicated `x3gm3` FP16-compute narrow-epilogue kernels (`dsv41_x3gm3_dn_bf16`, `dsv41_x3gm3_dn_f16`, `tf_exl3_combine_add_bf16`, `tf_exl3_combine_add_f16`; `0` spills on `sm_121`, `0 B` extra VRAM), halving routed `y` DRAM traffic across all 59 MoE layers on the default `PF_MOE_FP8=0` path.
+By default (`PF_MOE_BF16_Y=0`, `PF_MOE_FP16_Y=0`), routed MoE prefill writes `down2` output `y` in FP32 (`4 B/elem`) and reads it back in `combine_add`, keeping prefill bit-exact against reference. Patch `0172` decouples BF16/FP16 routed `y` from `PF_MOE_FP8=1` and adds dedicated `x3gm3` FP16-compute narrow-epilogue kernels (`dsv41_x3gm3_dn_bf16`, `dsv41_x3gm3_dn_f16`, `tf_exl3_combine_add_bf16`, `tf_exl3_combine_add_f16`; `0` spills on `sm_121`, `0 B` extra VRAM), halving routed `y` DRAM traffic across all 59 MoE layers on the default `PF_MOE_FP8=0` path.
 
 **Why both default OFF:** Narrowing `y` from FP32 to 16-bit rounds each routed expert's down-projection before the weighted top-6 sum in `combine_add` (which still accumulates in FP32). Functional quality passes all checks below, but greedy and batch-invariance reproducibility are **not bit-exact**.
 
@@ -481,7 +482,7 @@ scripts/weights-integrity.py fast/full SHA-256 manifest generator and verifier a
 scripts/hang-capture.sh      two-node hang diagnostic bundle collector
 systemd/                     optional systemd user unit + supervise.sh boot wrapper
 zig/Dockerfile               reproducible Zig 0.17.0 + CUDA sm_121 build
-zig/patches-upstream/        patches 0001-0149 applied onto ashhart/TensorFold @ 83b5b7f1
+zig/patches-upstream/        patches 0001-0181 applied onto ashhart/TensorFold @ 83b5b7f1
 tools/vision/                DeepSeek-V4.1 ViT+Aligner + PyAV video frame extraction sidecar
 tools/                       bench.py, validate.py, smoke.py, exact.py, needle.py
 ```

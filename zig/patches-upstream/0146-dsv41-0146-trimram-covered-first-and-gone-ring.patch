@@ -14,7 +14,7 @@ resumes.
 
 ---
 diff --git a/zig/src/sessions/store.zig b/zig/src/sessions/store.zig
-index de2d067f..ec6f3cb8 100644
+index 42fc3604..c25ba137 100644
 --- a/zig/src/sessions/store.zig
 +++ b/zig/src/sessions/store.zig
 @@ -112,8 +112,8 @@ pub const Store = struct {
@@ -52,12 +52,12 @@ index de2d067f..ec6f3cb8 100644
          while (s.bounded_total > s.policy.ram_bytes and s.ram_count > 1 and id != none) {
              const next = s.index.get(id).extra.newer;
 diff --git a/zig/src/sessions/store_test.zig b/zig/src/sessions/store_test.zig
-index 63f87944..7364172c 100644
+index c2863e43..4deeb3e4 100644
 --- a/zig/src/sessions/store_test.zig
 +++ b/zig/src/sessions/store_test.zig
-@@ -768,3 +768,34 @@ test "a changed prompt resumes inside a longer entry, at the page where they par
-     try r.check(s, 1, short_cold.pos);
-     _ = try s.releaseAll();
+@@ -806,3 +806,34 @@ test "findInside searches all sibling branches for the shortest fitting entry" {
+     try testing.expectEqual(short_id, nvme_hit.id);
+     try testing.expect(!nvme_hit.ram and nvme_hit.pos == 20 * page);
  }
 +
 +test "trimRam under skip_covered drops covered turns before evicting an older uncovered idle chat" {

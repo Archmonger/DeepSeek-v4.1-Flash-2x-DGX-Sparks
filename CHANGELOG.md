@@ -1,5 +1,10 @@
 # Changelog
 
+## 2026-12-30 (build cache; optimization)
+
+- **`zig/Dockerfile`**: keep the patched source tree in a BuildKit cache mount (`dsv41-src-*`) and sync it from `/tf-src` with `rsync --checksum` (omitting timestamps) so unchanged `.cu`/`.cuh`/Zig files preserve their inode and mtime; Zig's local cache moves to `/cache/local-zig` so NVCC fatbins and Zig outputs survive patch-only image rebuilds. Adds `rsync` to the builder stage only; runtime stage is unchanged.
+- **Patch `0184`** (`0184-build-cache-nvcc-version.patch`): make the `nvcc --version` capture used by CUDA targets, DSV41 family images, and `gpu_compile` cacheable, with the compiler binary as a file input so changing nvcc still invalidates every fatbin. Without this the always-run version capture rewrote its mtime and recompiled every fatbin each build. Measured on `spark1`: full build after introducing the cache 732 s; identical rebuild 30 s total (16.4 s builder layer) with byte-identical `tensorfold-dsv41` and `tf-dsv41` binaries.
+
 ## 2026-12-30 (fork fix; patch `0183`)
 
 - **Patch `0183`** (`0183-fix-0183-latent-bug-fixes.patch`): fixes twelve latent bugs found while auditing the patch series, each with a regression test and A/B verification:

@@ -48,6 +48,7 @@ FROM base AS builder
 ARG ZIG_VERSION=0.17.0
 ARG ZIG_SHA256=9e8d11661d4ae3bd57702a3832781e23ad151dde5798e16a5ccd503f65234ff8
 ARG ZIG_MIRRORS="https://zig.linus.dev/zig"
+RUN apt-get update && apt-get install -y --no-install-recommends rsync && rm -rf /var/lib/apt/lists/*
 RUN <<'EOF'
     set -eu
     ok=0
@@ -83,7 +84,7 @@ EOF
 
 ARG TF_REPO=https://github.com/ashhart/TensorFold.git
 ARG TF_REF
-WORKDIR /tensorfold
+WORKDIR /tf-src
 RUN <<'EOF'
     set -eu
     git init -q
@@ -107,22 +108,31 @@ EOF
 # Keep both Zig caches outside the image and serialize writers on a shared builder.
 ARG SM=121
 ARG BUILD_JOBS=4
-RUN --mount=type=cache,id=dsv41-global-${ZIG_VERSION}-sm${SM},target=/root/.cache/zig,sharing=locked \
-    --mount=type=cache,id=dsv41-local-${ZIG_VERSION}-sm${SM},target=/tensorfold/.zig-cache,sharing=locked <<'EOF'
+RUN --mount=type=cache,id=dsv41-src-${ZIG_VERSION}-sm${SM},target=/tensorfold,sharing=locked \
+    --mount=type=cache,id=dsv41-global-${ZIG_VERSION}-sm${SM},target=/root/.cache/zig,sharing=locked \
+    --mount=type=cache,id=dsv41-local-${ZIG_VERSION}-sm${SM},target=/cache/local-zig,sharing=locked <<'EOF'
     set -eu
+    # Keep unchanged source files' inode and mtime so Zig's step cache reuses
+    # compiled fatbins; --no-times would also work, but omitting -t from -a
+    # makes that explicit and avoids refreshing timestamps on skipped files.
+    rsync -rlpgoD --delete --checksum \
+        --exclude=/.git --exclude=/.zig-cache --exclude=/zig-out \
+        /tf-src/ /tensorfold/
+    cd /tensorfold
     mkdir -p /opt/tensorfold/share/doc/tensorfold /opt/tensorfold/lib
     /usr/local/cuda/bin/nvcc -fatbin -O3 -std=c++17 "-gencode=arch=compute_${SM},code=sm_${SM}" \
         -o /opt/tensorfold/share/tp_mailbox.fatbin zig/src/fabric/tp/mailbox.cu
     /opt/zig/zig build dsv41-serve \
         -Dnvcc=/usr/local/cuda/bin/nvcc -Ddsv41-nvcc=/usr/local/cuda/bin/nvcc \
         -Dtp-fatbin=/opt/tensorfold/share/tp_mailbox.fatbin "-Dsm=${SM}" \
-        -Doptimize=ReleaseFast --prefix /opt/tensorfold -j"${BUILD_JOBS}"
+        -Doptimize=ReleaseFast --cache-dir /cache/local-zig --prefix /opt/tensorfold -j"${BUILD_JOBS}"
     /opt/zig/zig build dsv41-assets dsv41-engram-pack \
-        -Doptimize=ReleaseFast --prefix /opt/tensorfold -j"${BUILD_JOBS}"
+        -Doptimize=ReleaseFast --cache-dir /cache/local-zig --prefix /opt/tensorfold -j"${BUILD_JOBS}"
     for tool in tensorfold-dsv41 tf-dsv41 tf-dsv41-token-map tf-dsv41-assets tf-dsv41-engram-pack; do
         test -x "/opt/tensorfold/bin/$tool"
     done
-    /opt/zig/zig build grammar -Dxgrammar=/deps/xgrammar -Doptimize=ReleaseFast --prefix /grammar -j"${BUILD_JOBS}"
+    /opt/zig/zig build grammar -Dxgrammar=/deps/xgrammar -Doptimize=ReleaseFast \
+        --cache-dir /cache/local-zig --prefix /grammar -j"${BUILD_JOBS}"
     cp /grammar/native/lib/libtfgrammar.so /opt/tensorfold/lib/
     for f in LICENSE NOTICE THIRD_PARTY_NOTICES.md LICENSES; do
         if [ -e "$f" ]; then cp -a "$f" /opt/tensorfold/share/doc/tensorfold/; fi

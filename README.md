@@ -4,7 +4,9 @@
   <img src=".github/hero.webp" alt="DeepSeek-V4.1-Flash-1214 EXL3 on 2x DGX Sparks" width="100%" />
 </p>
 
-Serve **DeepSeek-V4.1-Flash** (`EXL3 1.7.1`, `mul1` codebook, `2.92 bpw`) on two NVIDIA DGX Sparks (GB10 `sm_121`, 128 GB unified memory each, linked via dual-rail 200 GbE ConnectX-7 RoCEv2) through an OpenAI-compatible API, using upstream [TensorFold](https://github.com/ashhart/TensorFold) (`dsv41-serve`) with GB10/TP2 optimization patches (`zig/patches-upstream/*`).
+This is an opinionated fork of MiaAI-Lab's DeepSeek V4.1 recipe, which includes a custom set of optimizations and bugfixes. This fork was originally spawned out of a need to fix crippling bugs without waiting for upstream PR approvals/merges. Additionally, documentation has also been rewritten to be more human-facing (removes overly verbose LLM generated text).
+
+Use this to serve **DeepSeek-V4.1-Flash** (`EXL3 1.7.1`, `2.92 bpw`) on two NVIDIA DGX Sparks (GB10 `sm_121`, 128 GB unified memory each, linked via 200 GbE ConnectX-7) through an OpenAI-compatible API, using [TensorFold](https://github.com/ashhart/TensorFold) (`dsv41-serve`) with GB10/TP2 optimization patches (`zig/patches-upstream/*`).
 
 ---
 

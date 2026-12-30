@@ -90,8 +90,6 @@ python3 tools/vision_order.py                       # optional, requires vision 
 python3 tools/vision_order.py --reuse               # optional, requires vision, two images and prompt caching
 ```
 
-The Docker builder keeps the patched source tree and both Zig caches in BuildKit cache mounts, syncing the tree with `rsync --checksum` without refreshing timestamps on unchanged files. Patch `0184` also makes the `nvcc --version` probe cacheable and ties it to the compiler binary, so a rebuild after a patch change reuses CUDA fatbins and Zig outputs for unchanged sources (changing a `.cu` still recompiles that fatbin and the Zig executables that embed it). On `spark1`, a full build after introducing the cache compiled in 732 s; an immediate unchanged rebuild took 30 s total (16.4 s in the builder layer) and produced identical `tensorfold-dsv41` and `tf-dsv41` binaries. The first build after the cache is introduced or cleared still compiles everything once.
-
 ### Run at boot (systemd user unit)
 
 `systemd/dsv41-tensorfold.service` is an optional systemd **user** unit that starts and supervises the pair through `systemd/supervise.sh`. The wrapper waits up to 10 minutes for Docker on both Sparks after a cold boot, and adopts a pair that is already running instead of stopping it.

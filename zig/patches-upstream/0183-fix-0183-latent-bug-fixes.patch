@@ -1,0 +1,986 @@
+From: Mark Bakhit <archiethemonger@gmail.com>
+Subject: [PATCH] fix: 0183 latent bug fixes across sessions, vision, RoCE, server, and CUDA
+
+Fix twelve latent bugs found while auditing the patch series:
+
+- sessions/store: retire rolling checkpoints only when the index still
+  holds the exact live entry (old.id, old.pos, old.key), preventing a
+  double-free and prefix-tree corruption after covered-first trim,
+  chat eviction, or forgetDamaged.
+- vision_sidecar: retry poll() on EINTR during connect, and retry
+  send() on EINTR/EAGAIN against the deadline in writeAll instead of
+  failing after the 1 s SO_SNDTIMEO.
+- fabric/tp/roce: hostGatherAt waits only for the HCAs the corresponding
+  VerbsWire.post actually wrote (guard.activeHcas with the padded byte
+  count), matching the CUDA mailbox path on multi-HCA links.
+- kv/vision_pieces: mergeCuts re-enforces Rules.gap after backOf shifts
+  cuts out of image spans, while always retaining the planner's final
+  save cut.
+- server/tool_dsml_stream: hold a typed/inferred parameter key until its
+  JSON value is accepted, so a rejected value no longer leaks a partial
+  {"key": delta.
+- platform/environment_dsv41_rules: give PREFILL_SAVE_ROWS its
+  documented min=64, multiple=16, zero_ok constraints so strict startup
+  validation rejects invalid values.
+- dsv41/block_prefill_select: compute the reindex candidate key cap in
+  whole candidate blocks so non-divisor candidate_block_size values no
+  longer hit @divExact.
+- core/wait_reason + sched_verdict: give short-reserve lane holds their
+  own wait reason instead of reporting prefill_concurrent.
+- dsv41/serve_knobs_apply + environment rules: bound L2PF MB/DELAY env
+  values to their exact integer-conversion ranges and guard conversions,
+  avoiding SIGABRT on legal-but-extreme values.
+- server/chat_generation: ignore non-finite SSE pacer env floats and
+  clamp the pacer delays before the nanosecond @intFromFloat.
+- kernels/cuda/exl3_block/dense3.cu: use the kernel's RH (M for M=9..12,
+  else min(M,8)) in the torch-host shared-memory calculation and opt in
+  at the 48 KiB boundary.
+
+Add regression tests for each fix and focused host test steps.
+---
+diff --git a/zig/build/cuda_server_host.zig b/zig/build/cuda_server_host.zig
+index e1275d24..2062c042 100644
+--- a/zig/build/cuda_server_host.zig
++++ b/zig/build/cuda_server_host.zig
+@@ -89,6 +89,7 @@ pub fn steps(b: *std.Build, host: std.Build.ResolvedTarget, cuda: *std.Build.Mod
+     b.step("test-myelin-server-host", "Myelin's flags off by default, Day-0 on its own flag and install for admin keys only").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = server_tests, .filters = &.{"myelin server:"} })).step);
+     b.step("test-share-served-host", "TF_KV_SHARE's store as the server sees it: a prompt cache, message starts, salts").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = server_tests, .filters = &.{"share served:"} })).step);
+     b.step("test-wait-reasons-server-host", "The ledger's wait, refusal and failure labels in /metrics and /v1/load").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = server_tests, .filters = &.{"wait reason ledger:"} })).step);
++    b.step("test-sse-pace-env-host", "SSE pacer environment floats are finite and bounded before nanosecond conversion").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = server_tests, .filters = &.{"SSE pacer env:"} })).step);
+     b.step("test-inkling2-thinking-budget-host", "Inkling 2 CLI and request thinking budgets close thinking; no-budget tokens stay unchanged").dependOn(&b.addRunArtifact(b.addTest(.{
+         .root_module = server_tests,
+         .filters = &.{"Inkling 2 thinking budget:"},
+diff --git a/zig/build/dsv41_cuda.zig b/zig/build/dsv41_cuda.zig
+index 4bb5f00d..8f0a346b 100644
+--- a/zig/build/dsv41_cuda.zig
++++ b/zig/build/dsv41_cuda.zig
+@@ -65,6 +65,7 @@ pub fn steps(b: *std.Build) void {
+     const pf_contract_host = b.addRunArtifact(b.addTest(.{ .root_module = module(b, b.graph.host, "prefill_contract.zig", false) }));
+     b.step("test-dsv41-prefill-contract-host", "The prefill core contract's registrations and controls without devices").dependOn(&pf_contract_host.step);
+     b.step("test-dsv41-serve-line-host", "The DeepSeek start-up line names the resolved serving settings").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/src/families/deepseek_v41/serve_line.zig"), .target = b.graph.host }) })).step);
++    b.step("test-dsv41-vision-sidecar-host", "Vision sidecar socket retries and signal-interrupted connect").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = module(b, b.graph.host, "vision_sidecar.zig", false), .filters = &.{ "writeAll retries", "connect retries" } })).step);
+     const planner = module(b, b.graph.host, "cuda_test.zig", false);
+     b.step("test-dsv41-bounds-host", "DeepSeek resource bounds and real wrapper controls without devices").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = planner, .filters = &.{"DeepSeek bounds:"} })).step);
+     const binding_tests = b.addRunArtifact(b.addTest(.{ .root_module = planner.import_table.get("dsv41_kernels").? }));
+diff --git a/zig/build/dsv41_draft.zig b/zig/build/dsv41_draft.zig
+index ac33389a..122d98ce 100644
+--- a/zig/build/dsv41_draft.zig
++++ b/zig/build/dsv41_draft.zig
+@@ -48,6 +48,8 @@ pub fn steps(b: *std.Build) void {
+             b.step("test-rows-dsv41-snapshot-host", "Borrowed snapshot blobs preserve bytes and descriptors across allocation failures").dependOn(&b.addRunArtifact(snapshots).step);
+             const startup = b.addTest(.{ .root_module = root, .filters = &.{"DeepSeek strict env:"} });
+             b.step("test-dsv41-startup-env-host", "Actual DeepSeek startup environment checks before resources").dependOn(&b.addRunArtifact(startup).step);
++            const l2pf_env = b.addTest(.{ .root_module = root, .filters = &.{"TF_DSV41_L2PF extreme env"} });
++            b.step("test-dsv41-l2pf-env-host", "L2PF extreme environment values are refused before integer conversion").dependOn(&b.addRunArtifact(l2pf_env).step);
+         }
+     }
+     inline for (.{ false, true }) |cross| {
+diff --git a/zig/build/dsv41_state.zig b/zig/build/dsv41_state.zig
+index 780b63b5..719c6fed 100644
+--- a/zig/build/dsv41_state.zig
++++ b/zig/build/dsv41_state.zig
+@@ -12,6 +12,9 @@ pub fn kvModuleAt(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std
+ pub fn steps(b: *std.Build) void {
+     const state = @import("dsv41_shared.zig").module(b, b.graph.host, "kv_state.zig");
+     b.step("test-dsv41-state", "Shared KV transactions and state seam regressions").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = state })).step);
++    const vision_cuda = @import("dsv41_cuda.zig").runtime(b, b.graph.host, false);
++    const vision_tp = @import("tp.zig").module(b, b.graph.host, .Debug, vision_cuda);
++    b.step("test-dsv41-vision-pieces-host", "Whole-prefill vision cut plan gap checks").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = kvModule(b, b.graph.host, vision_cuda, vision_tp), .filters = &.{"pre-image prefix survives"} })).step);
+     inline for (.{ false, true }) |cross| {
+         const target = if (cross) b.resolveTargetQuery(.{ .cpu_arch = .x86_64, .os_tag = .linux, .abi = .gnu }) else b.graph.host;
+         const root = @import("dsv41_cuda.zig").module(b, target, "state_test.zig", cross);
+diff --git a/zig/build/tp.zig b/zig/build/tp.zig
+index bec81b08..7a2714a0 100644
+--- a/zig/build/tp.zig
++++ b/zig/build/tp.zig
+@@ -116,6 +116,8 @@ pub fn add(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builti
+     @import("rank_secret_host.zig").steps(b, host, test_module);
+     const tp_step = b.step("test-tp", "TP bootstrap, failure, settings and in-process transport tests");
+     tp_step.dependOn(&tests.step);
++    const roce_gather = b.addTest(.{ .root_module = module(b, host, .debug, runtime(b, host, .debug)), .filters = &.{"host gather on a two-HCA"} });
++    b.step("test-roce-host-gather-host", "Host gather waits only for the HCAs a post actually used").dependOn(&b.addRunArtifact(roce_gather).step);
+     const rank_auth = b.createModule(.{ .root_source_file = b.path("zig/src/platform/rank_auth.zig"), .target = host, .optimize = .debug, .link_libc = true });
+     const rank_auth_tests = b.addRunArtifact(b.addTest(.{ .root_module = rank_auth }));
+     b.step("test-rank-auth-host", "The rank links' key proof over loopback: ranks, strangers, replays and key files").dependOn(&rank_auth_tests.step);
+diff --git a/zig/kernels/cuda/exl3_block/dense3.cu b/zig/kernels/cuda/exl3_block/dense3.cu
+index 0ee2e1f0..5922504a 100644
+--- a/zig/kernels/cuda/exl3_block/dense3.cu
++++ b/zig/kernels/cuda/exl3_block/dense3.cu
+@@ -390,11 +390,12 @@ void dsv41_dense3_linear_cuda(const at::Tensor& xh, const std::vector<at::Tensor
+                           m[2] > 1 ? zptr + m[7] : nullptr, counters.data_ptr<int>() + m[8],
+                           (int)m[0], (int)m[1], (int)m[2], (int)m[3], (int)m[10], (int)ys[i].stride(0)};
+     }
+-    const int smem = (int)(WK * std::min(M, 8) * 128 * sizeof(float));
++    const int rh = (M >= 9 && M <= 12) ? M : std::min(M, 8);
++    const int smem = (int)(WK * rh * 128 * sizeof(float));
+ #define TF_D3_LAUNCH(K2_, WK_, MINB_)                                                                               \
+     if (K2 == K2_ && WK == WK_ && minb == MINB_) {                                                                  \
+         auto kernel = lanes_linear_kernel<K2_, 2, WK_, MINB_>;                                                    \
+-        if (smem > 48 * 1024) cudaFuncSetAttribute(kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, smem);    \
++        if (smem >= 48 * 1024) cudaFuncSetAttribute(kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, smem);    \
+         launch_ex(kernel, dim3((unsigned)programs), dim3((unsigned)(WK_ * 32)), smem, pdl, tab, y_dtype, M);       \
+         return;                                                                                                    \
+     }
+diff --git a/zig/src/core/wait_reason.zig b/zig/src/core/wait_reason.zig
+index 7a9daff0..ddaf0695 100644
+--- a/zig/src/core/wait_reason.zig
++++ b/zig/src/core/wait_reason.zig
+@@ -15,6 +15,8 @@ pub const Wait = enum {
+     memory_floor,
+     /// The family's planner passes over a long prompt while others prefill (TF_DSV41_PREFILL_CONCURRENT).
+     prefill_concurrent,
++    /// The family's planner passes over a non-short request while the short reserve holds its lanes (TF_DSV41_SHORT_RESERVE_LANES).
++    short_reserve,
+     /// It waits for a cut another prompt is filling (lane_host_prefix.zig).
+     prefix_cut,
+     /// It waits for its disk state's read ahead (lane_host_fetch.zig).
+@@ -47,7 +49,7 @@ pub const refusals = std.enums.values(Refusal).len;
+ pub const failures = std.enums.values(Failure).len;
+ 
+ test "wait reason ledger: the client codes lead the set, each tag at its own index" {
+-    try std.testing.expectEqual(@as(usize, 11), waits);
++    try std.testing.expectEqual(@as(usize, 12), waits);
+     for (std.enums.values(Wait), 0..) |r, i| try std.testing.expectEqual(i, @backingInt(r));
+     try std.testing.expectEqualStrings("memory_pressure", @tagName(std.enums.values(Wait)[2]));
+ }
+diff --git a/zig/src/fabric/tp/roce.zig b/zig/src/fabric/tp/roce.zig
+index b7866a95..62df5bcf 100644
+--- a/zig/src/fabric/tp/roce.zig
++++ b/zig/src/fabric/tp/roce.zig
+@@ -513,11 +513,12 @@ pub const Roce = struct {
+         const seq = r.host_epoch +% 1;
+         const slot: usize = seq & 1;
+         @memcpy(r.region[send_off + slot * r.slot_bytes ..][0..mine], in[off..][0..mine]);
+-        r.word(w_slot_bytes + slot).store(@intCast(@max(16, std.mem.alignForward(usize, mine, 16))), .release);
++        const padded: u32 = @intCast(@max(16, std.mem.alignForward(usize, mine, 16)));
++        r.word(w_slot_bytes + slot).store(padded, .release);
+         r.word(w_seq).store(seq, .release);
+         @memcpy(out[r.me * n + off ..][0..mine], in[off..][0..mine]);
+         const t0 = sock.nowNs();
+-        for (0..r.wire.hcas()) |h| {
++        for (0..guard.activeHcas(r.wire.hcas(), padded)) |h| {
+             const flag: *std.atomic.Value(u32) = @ptrCast(@alignCast(r.region[flag_off + (slot * 2 + h) * flag_stride ..].ptr));
+             while (flag.load(.acquire) != seq) {
+                 if (r.word(w_abort).load(.monotonic) != 0) return error.Aborted;
+@@ -537,6 +538,48 @@ fn pin(cpu: u32) void {
+     std.os.linux.sched_setaffinity(0, &set) catch log.warn("tp roce: could not pin the proxy to CPU {d}", .{cpu});
+ }
+ 
++test "host gather on a two-HCA wire waits only for the single HCA a small post used" {
++    const t = std.testing;
++    const slot = 4096;
++    const region = try t.allocator.alignedAlloc(u8, .fromByteUnits(page), Roce.regionBytes(slot));
++    defer t.allocator.free(region);
++    @memset(region, 0);
++    var r: Roce = .{
++        .me = 0,
++        .slot_bytes = slot,
++        .timeout_ns = 300 * std.time.ns_per_ms,
++        .region = region,
++        .mapping = region,
++        .cpu = null,
++        .wire = .{ .shm = .{
++            .peer = region,
++            .layout = .{ .send = send_off, .recv = send_off + 2 * slot, .flags = flag_off, .slot = slot, .len = region.len },
++            .local = region,
++            .stripes = 2,
++        } },
++    };
++    const Peer = struct {
++        r: *Roce,
++        fn run(self: @This()) void {
++            while (self.r.word(w_seq).load(.acquire) == 0) std.atomic.spinLoopHint();
++            const seq = self.r.word(w_seq).load(.acquire);
++            const s = seq & 1;
++            const padded = self.r.word(w_slot_bytes + s).load(.acquire);
++            for (0..guard.activeHcas(self.r.wire.hcas(), padded)) |h| {
++                const flag: *std.atomic.Value(u32) = @ptrCast(@alignCast(self.r.region[flag_off + (s * 2 + h) * flag_stride ..].ptr));
++                flag.store(seq, .release);
++            }
++        }
++    };
++    const peer = try std.Thread.spawn(.{}, Peer.run, .{Peer{ .r = &r }});
++    defer peer.join();
++    var in: [16]u8 = undefined;
++    @memset(&in, 'a');
++    var out: [32]u8 = undefined;
++    try r.hostGather(&in, &out);
++    try t.expectEqualSlices(u8, &in, out[0..16]);
++}
++
+ test "roce launch: a failed or poisoned transport refuses new launches instead of issuing silent no-ops" {
+     const t = std.testing;
+     const slot = 4096;
+diff --git a/zig/src/fabric/tp/tp.zig b/zig/src/fabric/tp/tp.zig
+index 1eefc602..fd403977 100644
+--- a/zig/src/fabric/tp/tp.zig
++++ b/zig/src/fabric/tp/tp.zig
+@@ -223,6 +223,7 @@ test {
+     _ = mailbox;
+     _ = roce_verbs;
+     _ = roce_pick;
++    _ = @import("roce.zig");
+     _ = planlink;
+     _ = @import("roce_guard.zig");
+     _ = @import("roce_multi_guard.zig");
+diff --git a/zig/src/families/deepseek_v41/block_prefill_select.zig b/zig/src/families/deepseek_v41/block_prefill_select.zig
+index ac617c56..0fc2e71c 100644
+--- a/zig/src/families/deepseek_v41/block_prefill_select.zig
++++ b/zig/src/families/deepseek_v41/block_prefill_select.zig
+@@ -108,6 +108,15 @@ fn step(e: *E, per_row: i64) i64 {
+     return if (e.n > 16) @max(16, @divFloor(e.o.index_budget, @max(1, per_row))) else e.n;
+ }
+ 
++/// Reindex candidate key count: a cap on the full candidate blocks, whole blocks at a time.
++/// Keeping the 64-key bucket when the block size divides 64 preserves the original plan for real checkpoints.
++pub fn reindexNk(cb: i64, cbs: i64, nvis: i64) i64 {
++    const stride = @max(cbs, 1);
++    const bucket_align: i64 = if (64 % stride == 0) 64 else stride;
++    const bucket = @divFloor(@max(nvis, 1) + bucket_align - 1, bucket_align) * bucket_align;
++    return @min(cb * stride, bucket);
++}
++
+ /// An index layer's selection (blocks._select over backend.select / select_cand / reindex).
+ pub fn select(s: *Seg, L: u32) !void {
+     const e = s.e;
+@@ -122,7 +131,7 @@ pub fn select(s: *Seg, L: u32) !void {
+     // <= 64 rows with scores within the index budget: attn_cuda's top-k; past the stream threshold: stream top-k
+     const reindexing = md == .reindex and e.cfg.usesCandidates(L) and s.cand;
+     const nvis = @max(@divFloor(e.end(), ratio), 1);
+-    const nk_re = @min(cb * cbs, std.mem.alignForward(i64, nvis, 64));
++    const nk_re = reindexNk(cb, cbs, nvis);
+     const streamed = !e.cfg.isCandidateSource(L) and !reindexing and n > 16 and nvis >= stream_min and @popCount(topk) == 1;
+     const fits = if (reindexing) n * nk_re * 16 <= e.o.index_budget else n * nvis * 12 <= e.o.index_budget;
+     if (n <= dtopk_rows and fits and !streamed) {
+@@ -186,6 +195,29 @@ pub fn select(s: *Seg, L: u32) !void {
+     try e.glue("counts", &.{ sel[0], sel[1], try e.buf("w.pos64", .{}, .i64, &.{n}), .{ .i = ratio } });
+ }
+ 
++test "reindex candidate key count is whole candidate blocks and covers visible keys" {
++    const Case = struct { cb: i64, cbs: i64, nvis: i64 };
++    const cases = [_]Case{
++        .{ .cb = 2048, .cbs = 48, .nvis = 32 }, // 64-aligned 64 is not a whole block of 48
++        .{ .cb = 2048, .cbs = 12, .nvis = 32 },
++        .{ .cb = 2048, .cbs = 7, .nvis = 64 },
++        .{ .cb = 2048, .cbs = 3, .nvis = 1 },
++        .{ .cb = 2048, .cbs = 63, .nvis = 64 },
++        .{ .cb = 2048, .cbs = 128, .nvis = 32 },
++        .{ .cb = 2048, .cbs = 8, .nvis = 32 },
++        .{ .cb = 2, .cbs = 2, .nvis = 1 },
++        .{ .cb = 1, .cbs = 48, .nvis = 100 },
++    };
++    for (cases) |c| {
++        const full = c.cb * c.cbs;
++        const nk = reindexNk(c.cb, c.cbs, c.nvis);
++        try std.testing.expect(@rem(nk, c.cbs) == 0);
++        try std.testing.expect(nk <= full);
++        try std.testing.expect(nk >= @min(full, c.nvis));
++        _ = @divExact(nk, c.cbs);
++    }
++}
++
+ /// Stream top-k in row blocks within its scratch budget: each block's `_stream`, then the merge glue.
+ pub fn streamSelect(s: *Seg, src: u32, ratio: i64, topk: i64, out: Arg) !void {
+     const e = s.e;
+diff --git a/zig/src/families/deepseek_v41/cuda_test.zig b/zig/src/families/deepseek_v41/cuda_test.zig
+index dc329b10..5a1ba8b1 100644
+--- a/zig/src/families/deepseek_v41/cuda_test.zig
++++ b/zig/src/families/deepseek_v41/cuda_test.zig
+@@ -9,6 +9,7 @@ test {
+     _ = @import("named.zig");
+     inline for (.{ @import("cuda_weights.zig"), @import("cuda_weights.zig").Weights, @import("forms.zig"), @import("forms_inplace.zig"), @import("ex_stacks.zig"), @import("triton_capture.zig"), @import("host_stage.zig").Stage }) |m| std.testing.refAllDecls(m);
+     _ = @import("block_test.zig");
++    _ = @import("block_prefill_select.zig");
+     _ = @import("release_dense.zig");
+     _ = @import("release_moe.zig");
+     inline for (.{ @import("block.zig").Emitter, @import("block_attn.zig"), @import("block_index.zig"), @import("block_moe.zig"), @import("block_prefetch.zig"), @import("block_wide.zig"), @import("buffers.zig") }) |m| std.testing.refAllDecls(m);
+diff --git a/zig/src/families/deepseek_v41/env_validate_test.zig b/zig/src/families/deepseek_v41/env_validate_test.zig
+index f4a56cde..f19f3539 100644
+--- a/zig/src/families/deepseek_v41/env_validate_test.zig
++++ b/zig/src/families/deepseek_v41/env_validate_test.zig
+@@ -244,3 +244,8 @@ test "DeepSeek strict env: gate/up's fill takes only the sizes the byte test ran
+     for ([_][]const u8{ "0", "1", "2", "4" }) |v| try check("TF_DSV41_X3LD_EPI_GU_FILL", v, true);
+     for ([_][]const u8{ "3", "5", "8", "-1" }) |v| try check("TF_DSV41_X3LD_EPI_GU_FILL", v, false);
+ }
++
++test "DeepSeek strict env: PREFILL_SAVE_ROWS accepts zero or multiples of 16 from 64" {
++    for ([_][]const u8{ "0", "64", "80", "100000", "18446744073709551552" }) |v| try check("TF_DSV41_PREFILL_SAVE_ROWS", v, true);
++    for ([_][]const u8{ "1", "16", "32", "48", "63", "65", "100", "18446744073709551615" }) |v| try check("TF_DSV41_PREFILL_SAVE_ROWS", v, false);
++}
+diff --git a/zig/src/families/deepseek_v41/kv/vision_pieces.zig b/zig/src/families/deepseek_v41/kv/vision_pieces.zig
+index 24bbc6ec..70151a54 100644
+--- a/zig/src/families/deepseek_v41/kv/vision_pieces.zig
++++ b/zig/src/families/deepseek_v41/kv/vision_pieces.zig
+@@ -281,14 +281,40 @@ pub const Plan = struct {
+             n_sorted = appendPreImageCut(&sorted_buf, n_sorted, text_end, at, limit, spans, r);
+         }
+         std.mem.sort(u64, sorted_buf[0..n_sorted], {}, std.sort.asc(u64));
++        // The final save (the planner's `limit`) is kept even when the prompt moved less than `gap` rows past `at`;
++        // marks and the pre-image cut around it are the optional ones the gap drops.
++        const final_cut: ?u64 = if (limit) |lim| blk: {
++            const f = backOf(spans, lim, r.grid);
++            for (sorted_buf[0..n_sorted]) |c| if (c == f) break :blk f;
++            break :blk null;
++        } else null;
+         var kept: usize = 0;
+-        var last_cut: u64 = at;
+-        for (sorted_buf[0..n_sorted]) |c| {
+-            if (c <= last_cut) continue;
++        var next_cut: ?u64 = null;
++        var final_kept = false;
++        var i: usize = n_sorted;
++        while (i > 0) {
++            i -= 1;
++            const c = sorted_buf[i];
++            if (final_cut) |f| if (c == f and !final_kept) {
++                out[kept] = c;
++                kept += 1;
++                next_cut = c;
++                final_kept = true;
++                continue;
++            };
++            if (c - at < r.gap) continue;
++            if (next_cut) |n| {
++                if (c == n or n - c < r.gap) continue;
++            }
++            if (final_cut) |f| {
++                const d = if (c > f) c - f else f - c;
++                if (d < r.gap) continue;
++            }
+             out[kept] = c;
+             kept += 1;
+-            last_cut = c;
++            next_cut = c;
+         }
++        std.mem.reverse(u64, out[0..kept]);
+         return kept;
+     }
+ 
+diff --git a/zig/src/families/deepseek_v41/kv/vision_pieces_test.zig b/zig/src/families/deepseek_v41/kv/vision_pieces_test.zig
+index dcce05d2..a04d387f 100644
+--- a/zig/src/families/deepseek_v41/kv/vision_pieces_test.zig
++++ b/zig/src/families/deepseek_v41/kv/vision_pieces_test.zig
+@@ -725,12 +725,19 @@ test "vision pieces: pre-image prefix survives image swap (#169 / #222)" {
+         // Whole-prefill mergeCuts helper: backOf + appendPreImageCut + ascending sort + dedup
+         var merged: [marks.max_cuts]u64 = undefined;
+         const k1 = vp.Plan.mergeCuts(&.{ 2048, 19_968 }, p.spans, 0, 64, true, 19_540, 20_992, .{}, &merged);
+-        try t.expectEqualSlices(u64, &.{ 2048, 19_536, 19_968 }, merged[0..k1]);
++        try t.expectEqualSlices(u64, &.{ 2048, 19_968 }, merged[0..k1]);
+         // Duplicate / inside-image cut collapses cleanly with pre=19_536; earlier cut within r.gap suppresses pre
+         const k2 = vp.Plan.mergeCuts(&.{ 19_544, 19_968 }, p.spans, 0, 64, true, 19_540, 20_992, .{}, &merged);
+-        try t.expectEqualSlices(u64, &.{ 19_536, 19_968 }, merged[0..k2]);
++        try t.expectEqualSlices(u64, &.{19_968}, merged[0..k2]);
+         const k3 = vp.Plan.mergeCuts(&.{ 19_520, 19_968 }, p.spans, 0, 64, true, 19_540, 20_992, .{}, &merged);
+-        try t.expectEqualSlices(u64, &.{ 19_520, 19_968 }, merged[0..k3]);
++        try t.expectEqualSlices(u64, &.{19_968}, merged[0..k3]);
++        // backOf moves a cut out of an image into the gap of another cut or the resume point
++        const sp_gap = [_][2]u64{.{ 1500, 2500 }};
++        const g1 = vp.Plan.mergeCuts(&.{ 992, 2000 }, &sp_gap, 0, 64, false, 2500, 2992, .{}, &merged);
++        try t.expectEqualSlices(u64, &.{1488}, merged[0..g1]);
++        const sp_at = [_][2]u64{.{ 1100, 1600 }};
++        const g2 = vp.Plan.mergeCuts(&.{1536}, &sp_at, 1000, 64, false, 1600, 1992, .{}, &merged);
++        try t.expectEqualSlices(u64, &.{}, merged[0..g2]);
+ 
+         // Warm-resume gap guard (at > 0): resuming at 7520 with text_end=7539 (pre=7536, 16 rows later < 512)
+         // skips the redundant 7536 snapshot across appendPreImageCut, setFinal, setMarks, and planWholePrefillCuts;
+@@ -758,10 +765,10 @@ test "vision pieces: pre-image prefix survives image swap (#169 / #222)" {
+         try t.expectEqualSlices(u64, &.{ 6736, 7536 }, pw.cuts[0..pw.n_cuts]);
+         const wp_keep0 = vp.Plan.planWholePrefillCuts(true, false, true, false, nw, 2048, nw - 1, 7539, pw.spans, .{}, .{}, &merged);
+         try t.expect(wp_keep0.saved_final);
+-        try t.expectEqualSlices(u64, &.{ 7536, 7760 }, merged[0..wp_keep0.kept]);
++        try t.expectEqualSlices(u64, &.{7760}, merged[0..wp_keep0.kept]);
+         const wp_keep1 = vp.Plan.planWholePrefillCuts(true, true, true, false, nw, 2048, nw - 1, 7539, pw.spans, .{}, .{}, &merged);
+         try t.expect(wp_keep1.saved_final);
+-        try t.expectEqualSlices(u64, &.{ 6736, 7536, 7760 }, merged[0..wp_keep1.kept]);
++        try t.expectEqualSlices(u64, &.{ 6736, 7760 }, merged[0..wp_keep1.kept]);
+     }
+ 
+     // Case R6 (Whole-prefill caller coverage via planWholePrefillCuts, SESSION_MARKS=0 and SESSION_MARKS=1)
+@@ -772,7 +779,7 @@ test "vision pieces: pre-image prefix survives image swap (#169 / #222)" {
+         for ([_]bool{ false, true }) |marks_on| {
+             const res = vp.Plan.planWholePrefillCuts(true, marks_on, true, false, 2182, 0, 2181, 1952, &sp1, .{}, .{}, &out);
+             try t.expect(res.saved_final);
+-            try t.expectEqualSlices(u64, &.{ 1952, 2176 }, out[0..res.kept]);
++            try t.expectEqualSlices(u64, &.{2176}, out[0..res.kept]);
+             // text_fallback=true: saves only before image (1952)
+             const fb = vp.Plan.planWholePrefillCuts(true, marks_on, true, true, 2182, 0, 2181, 1952, &sp1, .{}, .{}, &out);
+             try t.expect(fb.saved_final);
+@@ -788,10 +795,10 @@ test "vision pieces: pre-image prefix survives image swap (#169 / #222)" {
+         const sp2 = [_][2]u64{.{ 7539, 7744 }};
+         const r2_0 = vp.Plan.planWholePrefillCuts(true, false, true, false, 7765, 0, 7764, 7539, &sp2, .{}, .{}, &out);
+         try t.expect(r2_0.saved_final);
+-        try t.expectEqualSlices(u64, &.{ 7536, 7760 }, out[0..r2_0.kept]);
++        try t.expectEqualSlices(u64, &.{7760}, out[0..r2_0.kept]);
+         const r2_1 = vp.Plan.planWholePrefillCuts(true, true, true, false, 7765, 0, 7764, 7539, &sp2, .{}, .{}, &out);
+         try t.expect(r2_1.saved_final);
+-        try t.expectEqualSlices(u64, &.{ 6736, 7536, 7760 }, out[0..r2_1.kept]);
++        try t.expectEqualSlices(u64, &.{ 6736, 7760 }, out[0..r2_1.kept]);
+         // R3 (n=6473, two images [4034, 4239), [6241, 6446))
+         const sp3 = [_][2]u64{ .{ 4034, 4239 }, .{ 6241, 6446 } };
+         const r3_0 = vp.Plan.planWholePrefillCuts(true, false, true, false, 6473, 0, 6472, 4034, &sp3, .{}, .{}, &out);
+diff --git a/zig/src/families/deepseek_v41/multi_test.zig b/zig/src/families/deepseek_v41/multi_test.zig
+index cfde9145..0743d8d8 100644
+--- a/zig/src/families/deepseek_v41/multi_test.zig
++++ b/zig/src/families/deepseek_v41/multi_test.zig
+@@ -188,6 +188,30 @@ test "TF_DSV41_CUDA_FUSE_DEC switches Engram epilogue between native CUDA and Tr
+     }
+ }
+ 
++test "TF_DSV41_L2PF extreme env is refused before int conversion" {
++    const env = @import("sys").env;
++    const pf = @import("forward_prefill.zig");
++    _ = env.unsetenv("TF_DSV41_LAYER_HASH");
++    _ = env.unsetenv("TF_DSV41_PF_TBO");
++    _ = env.unsetenv("TF_DSV41_PF_OVERLAP");
++    var arena = std.heap.ArenaAllocator.init(testing.allocator);
++    defer arena.deinit();
++    const a = arena.allocator();
++    const cfg: Config = .{};
++    const w = try widths(a);
++    for ([_]struct { name: [:0]const u8, val: [:0]const u8 }{
++        .{ .name = "TF_DSV41_L2PF_MB", .val = "20000000000000" },
++        .{ .name = "TF_DSV41_L2PF_DELAY_US", .val = "10000000000000000" },
++    }) |case| {
++        try testing.expectEqual(@as(c_int, 0), env.setenv(case.name, case.val, 1));
++        defer _ = env.unsetenv(case.name);
++        var f = @import("forward.zig").Forward.init(a, &cfg, &w, options(), undefined, undefined);
++        var state: pf.State = .{};
++        f.prefill_state = &state;
++        try testing.expectError(error.InvalidEnvironment, @import("serve_knobs_apply.zig").apply(&f, a, testing.io, 0));
++    }
++}
++
+ test "TF_DSV41_ENGRAM_WKV_FP8 defaults to off (opt-in) and honors 0/1" {
+     const env = @import("sys").env;
+     const sk = @import("serve_knobs.zig");
+diff --git a/zig/src/families/deepseek_v41/sched_verdict.zig b/zig/src/families/deepseek_v41/sched_verdict.zig
+index 0e26c366..95f6aa19 100644
+--- a/zig/src/families/deepseek_v41/sched_verdict.zig
++++ b/zig/src/families/deepseek_v41/sched_verdict.zig
+@@ -10,7 +10,7 @@ pub fn held(v: sched.Verdict, before: sched.Counts, after: sched.Counts, said: s
+         // the planner's own counters say which hold it met: the KV pool's pages or the memory floor
+         .wait => .{ .wait = if (after.pool_waits > before.pool_waits) .kv_pool else .memory_floor },
+         // a long prompt past the concurrent bound; with the short reserve, a non-short request held for pages or lanes
+-        .skip => .{ .skip = if (after.pool_waits > before.pool_waits) .kv_pool else .prefill_concurrent },
++        .skip => .{ .skip = if (after.pool_waits > before.pool_waits) .kv_pool else if (after.reserve_waits > before.reserve_waits) .short_reserve else .prefill_concurrent },
+         .refuse => |r| blk: {
+             words.* = switch (r) {
+                 .too_large => "the request needs more KV pool pages than the pool has",
+diff --git a/zig/src/families/deepseek_v41/sched_verdict_test.zig b/zig/src/families/deepseek_v41/sched_verdict_test.zig
+index 89883b74..a471a705 100644
+--- a/zig/src/families/deepseek_v41/sched_verdict_test.zig
++++ b/zig/src/families/deepseek_v41/sched_verdict_test.zig
+@@ -28,6 +28,10 @@ const Planner = struct {
+                 p.counts.long_waits += 1;
+                 return .skip;
+             },
++            6 => {
++                p.counts.reserve_waits += 1;
++                return .skip;
++            },
+             2 => {
+                 if (p.floor) p.counts.mem_waits += 1 else p.counts.pool_waits += 1;
+                 return .wait;
+@@ -130,6 +134,7 @@ fn short(first: u32) sched.Short {
+ }
+ 
+ const long = [_]u32{ 1, 5, 9, 2 };
++const short_reserve = [_]u32{ 6, 5, 9, 2 };
+ const pages = [_]u32{ 2, 6, 5, 3 };
+ const huge = [_]u32{ 3, 5, 8, 9 };
+ 
+@@ -175,6 +180,21 @@ test "wait reason ledger: DeepSeek's refusal ends the request with its words and
+     try t.expectEqual(@as(u32, 0), s.requests.?.waiting);
+ }
+ 
++test "wait reason ledger: DeepSeek's short-reserve lane hold is its own wait reason" {
++    var r: Rig = undefined;
++    try r.init();
++    defer r.deinit();
++    var box: Box = .{};
++    const a: Request = .{ .prompt = &short_reserve, .max_tokens = 4 };
++    try r.submit(1, &a, &box);
++    _ = api.Rounds.Test.step(&r.host);
++    const s = r.read();
++    try t.expectEqual(@as(u32, 1), s.requests.?.waiting);
++    try t.expectEqual(@as(u32, 1), waiting(s, .short_reserve));
++    try t.expectEqual(@as(u32, 0), waiting(s, .prefill_concurrent));
++    try t.expectEqual(@as(u32, 0), waiting(s, .kv_pool));
++}
++
+ const floor_a = [_]u32{ 4, 5, 8, 9 };
+ const floor_b = [_]u32{ 5, 5, 8, 9 };
+ 
+diff --git a/zig/src/families/deepseek_v41/serve_knobs_apply.zig b/zig/src/families/deepseek_v41/serve_knobs_apply.zig
+index a5cf6b77..f7e2bd9a 100644
+--- a/zig/src/families/deepseek_v41/serve_knobs_apply.zig
++++ b/zig/src/families/deepseek_v41/serve_knobs_apply.zig
+@@ -28,6 +28,22 @@ const streamRb = pk.streamRb;
+ const x3ldEpi = pk.x3ldEpi;
+ const cudaFuseDec = pk.cudaFuseDec;
+ 
++fn l2pfBytes(mb: f64) !u64 {
++    const raw = @round(mb * 1024.0 * 1024.0);
++    if (!std.math.isFinite(raw) or raw < 0.0 or raw >= 18446744073709551616.0) {
++        return error.BadKnob;
++    }
++    return (@as(u64, @intFromFloat(raw)) / 16) * 16;
++}
++
++fn l2pfDelayNs(us: f64) !i64 {
++    const raw = @round(us * 1000.0);
++    if (!std.math.isFinite(raw) or raw < 0.0 or raw >= 9223372036854775808.0) {
++        return error.BadKnob;
++    }
++    return @intFromFloat(raw);
++}
++
+ /// The knobs onto a forward before its buffer plan, on every rank; R1 is read where the forward is made (`r1`).
+ pub fn apply(f: *Forward, a: std.mem.Allocator, io: std.Io, rank: u32) !void {
+     if (!@import("cuda_stage.zig").isStaged(f)) {
+@@ -43,27 +59,27 @@ pub fn apply(f: *Forward, a: std.mem.Allocator, io: std.Io, rank: u32) !void {
+     // GB10 L2PF knobs: propagate default & per-site budgets, pacing, delay, site mask, late engram .x, and F2 stripes
+     if (env("TF_DSV41_L2PF_MB")) |v| {
+         const mb = try @import("sys").environment.value(f64, "TF_DSV41_L2PF_MB", v, 12.0);
+-        if (mb > 0.0) f.opts.l2pf_budget = (@as(u64, @intFromFloat(@round(mb * 1024.0 * 1024.0))) / 16) * 16;
++        if (mb > 0.0) f.opts.l2pf_budget = try l2pfBytes(mb);
+     }
+     if (env("TF_DSV41_L2PF_O_MB")) |v| {
+         const mb = try @import("sys").environment.value(f64, "TF_DSV41_L2PF_O_MB", v, 0.0);
+-        if (mb > 0.0) f.opts.l2pf_budget_o = (@as(u64, @intFromFloat(@round(mb * 1024.0 * 1024.0))) / 16) * 16;
++        if (mb > 0.0) f.opts.l2pf_budget_o = try l2pfBytes(mb);
+     }
+     if (env("TF_DSV41_L2PF_F_MB")) |v| {
+         const mb = try @import("sys").environment.value(f64, "TF_DSV41_L2PF_F_MB", v, 0.0);
+-        if (mb > 0.0) f.opts.l2pf_budget_f = (@as(u64, @intFromFloat(@round(mb * 1024.0 * 1024.0))) / 16) * 16;
++        if (mb > 0.0) f.opts.l2pf_budget_f = try l2pfBytes(mb);
+     }
+     if (env("TF_DSV41_L2PF_X_MB")) |v| {
+         const mb = try @import("sys").environment.value(f64, "TF_DSV41_L2PF_X_MB", v, 0.0);
+-        if (mb > 0.0) f.opts.l2pf_budget_x = (@as(u64, @intFromFloat(@round(mb * 1024.0 * 1024.0))) / 16) * 16;
++        if (mb > 0.0) f.opts.l2pf_budget_x = try l2pfBytes(mb);
+     }
+     if (env("TF_DSV41_L2PF_HEAD_MB")) |v| {
+         const mb = try @import("sys").environment.value(f64, "TF_DSV41_L2PF_HEAD_MB", v, 0.0);
+-        if (mb > 0.0) f.opts.l2pf_budget_head = (@as(u64, @intFromFloat(@round(mb * 1024.0 * 1024.0))) / 16) * 16;
++        if (mb > 0.0) f.opts.l2pf_budget_head = try l2pfBytes(mb);
+     }
+     if (env("TF_DSV41_L2PF_DELAY_US")) |v| {
+         const us = try @import("sys").environment.value(f64, "TF_DSV41_L2PF_DELAY_US", v, 0.0);
+-        if (us >= 0.0) f.opts.l2pf_delay_ns = @intFromFloat(@round(us * 1000.0));
++        if (us >= 0.0) f.opts.l2pf_delay_ns = try l2pfDelayNs(us);
+     }
+     if (env("TF_DSV41_L2PF_PACE_GBPS")) |v| {
+         const gbps = try @import("sys").environment.value(f64, "TF_DSV41_L2PF_PACE_GBPS", v, 150.0);
+diff --git a/zig/src/families/deepseek_v41/vision_sidecar.zig b/zig/src/families/deepseek_v41/vision_sidecar.zig
+index 690a45a2..80e0092d 100644
+--- a/zig/src/families/deepseek_v41/vision_sidecar.zig
++++ b/zig/src/families/deepseek_v41/vision_sidecar.zig
+@@ -65,6 +65,7 @@ pub const Sidecar = struct {
+         const fd = std.c.socket(std.posix.AF.INET, std.posix.SOCK.STREAM, 0);
+         if (fd < 0) return error.VisionConnect;
+         errdefer _ = std.c.close(fd);
++        const until = nowMs() +| @as(u64, @intCast(@max(timeout_ms, 0)));
+         var addr: std.c.sockaddr.in = .{
+             .family = std.posix.AF.INET,
+             .port = std.mem.nativeToBig(u16, self.port),
+@@ -77,7 +78,17 @@ pub const Sidecar = struct {
+         if (c.connect(fd, @ptrCast(&addr), @sizeOf(c.sockaddr.in)) != 0) {
+             if (c.errno(@as(c_int, -1)) != .INPROGRESS) return error.VisionConnect;
+             var pfd = [_]c.pollfd{.{ .fd = fd, .events = c.POLL.OUT, .revents = 0 }};
+-            if (c.poll(&pfd, 1, timeout_ms) != 1) return error.VisionConnect;
++            while (true) {
++                const left = until -| nowMs();
++                if (left == 0) return error.VisionConnect;
++                const rc = c.poll(&pfd, 1, @intCast(@min(left, std.math.maxInt(c_int))));
++                if (rc < 0) {
++                    if (c.errno(rc) == .INTR) continue;
++                    return error.VisionConnect;
++                }
++                if (rc == 0) return error.VisionConnect;
++                break;
++            }
+             var err: c_int = 0;
+             var len: c.socklen_t = @sizeOf(c_int);
+             if (c.getsockopt(fd, c.SOL.SOCKET, c.SO.ERROR, &err, &len) != 0 or err != 0) return error.VisionConnect;
+@@ -98,7 +109,11 @@ pub const Sidecar = struct {
+         while (off < data.len) {
+             if (nowMs() >= until) return error.VisionIo;
+             const n = std.c.send(fd, data.ptr + off, data.len - off, flags);
+-            if (n <= 0) return error.VisionIo;
++            if (n < 0) switch (std.c.errno(n)) {
++                .INTR, .AGAIN => continue,
++                else => return error.VisionIo,
++            };
++            if (n == 0) return error.VisionIo;
+             off += @intCast(n);
+         }
+     }
+@@ -276,3 +291,117 @@ test "an image can stay quiet through three missed probe intervals" {
+     try std.testing.expectEqualStrings("x", &buf);
+     try std.testing.expectError(error.VisionIo, Sidecar.readExact(pair[0], &buf, Sidecar.nowMs() + 25, .images));
+ }
++
++test "writeAll retries a socket that is briefly unable to take more bytes" {
++    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
++    var pair: [2]std.c.fd_t = undefined;
++    try std.testing.expectEqual(0, std.c.socketpair(std.posix.AF.UNIX, std.posix.SOCK.STREAM, 0, &pair));
++    defer _ = std.c.close(pair[0]);
++    defer _ = std.c.close(pair[1]);
++    const tv: std.c.timeval = .{ .sec = 0, .usec = 100_000 };
++    try std.testing.expectEqual(0, std.c.setsockopt(pair[0], std.c.SOL.SOCKET, std.c.SO.SNDTIMEO, &tv, @sizeOf(std.c.timeval)));
++    const data = try std.testing.allocator.alloc(u8, 4 << 20);
++    defer std.testing.allocator.free(data);
++    @memset(data, 'x');
++    const Reader = struct {
++        fd: std.c.fd_t,
++        want: usize,
++        got: *usize,
++        fn run(r: @This()) void {
++            _ = std.c.nanosleep(&.{ .sec = 0, .nsec = 500_000_000 }, null);
++            var buf: [64 * 1024]u8 = undefined;
++            const until = Sidecar.nowMs() + 1000;
++            while (r.got.* < r.want and Sidecar.nowMs() < until) {
++                var pfd = [_]std.c.pollfd{.{ .fd = r.fd, .events = std.c.POLL.IN, .revents = 0 }};
++                if (std.c.poll(&pfd, 1, 50) <= 0) continue;
++                const n = std.c.recv(r.fd, &buf, buf.len, 0);
++                if (n <= 0) break;
++                r.got.* += @intCast(n);
++            }
++        }
++    };
++    var got: usize = 0;
++    const encoder = try std.Thread.spawn(.{}, Reader.run, .{Reader{ .fd = pair[1], .want = data.len, .got = &got }});
++    const written = Sidecar.writeAll(pair[0], data, Sidecar.nowMs() + 3000);
++    encoder.join();
++    try written;
++    try std.testing.expectEqual(data.len, got);
++}
++
++test "connect retries a poll interrupted by a signal and completes once the backlog drains" {
++    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
++    const c = std.c;
++    const server = c.socket(std.posix.AF.INET, std.posix.SOCK.STREAM, 0);
++    if (server < 0) return error.SkipZigTest;
++    defer _ = c.close(server);
++    var addr: c.sockaddr.in = .{ .family = std.posix.AF.INET, .port = 0, .addr = @bitCast([4]u8{ 127, 0, 0, 1 }) };
++    if (c.bind(server, @ptrCast(&addr), @sizeOf(c.sockaddr.in)) != 0) return error.SkipZigTest;
++    if (c.listen(server, 1) != 0) return error.SkipZigTest;
++    var alen: c.socklen_t = @sizeOf(c.sockaddr.in);
++    if (c.getsockname(server, @ptrCast(&addr), &alen) != 0) return error.SkipZigTest;
++    const port = std.mem.bigToNative(u16, addr.port);
++    // Fill the accept queue so the next connect stays in progress in poll.
++    var fill: [8]c.fd_t = undefined;
++    var filled: usize = 0;
++    while (filled < fill.len) {
++        const fd = c.socket(std.posix.AF.INET, std.posix.SOCK.STREAM, 0);
++        if (fd < 0) break;
++        const flags = c.fcntl(fd, c.F.GETFL);
++        const nonblock: c_int = @bitCast(@as(u32, @bitCast(c.O{ .NONBLOCK = true })));
++        if (flags < 0 or c.fcntl(fd, c.F.SETFL, flags | nonblock) < 0) break;
++        const rc = c.connect(fd, @ptrCast(&addr), @sizeOf(c.sockaddr.in));
++        if (rc != 0 and c.errno(rc) != .INPROGRESS) {
++            _ = c.close(fd);
++            break;
++        }
++        fill[filled] = fd;
++        filled += 1;
++    }
++    defer {
++        for (fill[0..filled]) |fd| _ = c.close(fd);
++    }
++    if (filled < 3) return error.SkipZigTest;
++    _ = c.nanosleep(&.{ .sec = 0, .nsec = 20_000_000 }, null);
++    const Signal = struct {
++        fn run() void {
++            _ = std.c.nanosleep(&.{ .sec = 0, .nsec = 50_000_000 }, null);
++            std.posix.kill(std.c.getpid(), std.posix.SIG.USR1) catch {};
++        }
++    };
++    const Drain = struct {
++        fd: std.c.fd_t,
++        n: usize,
++        fn run(self: @This()) void {
++            _ = std.c.nanosleep(&.{ .sec = 0, .nsec = 200_000_000 }, null);
++            var left = self.n;
++            const until = Sidecar.nowMs() + 1000;
++            while (left > 0 and Sidecar.nowMs() < until) {
++                var pfd = [_]std.c.pollfd{.{ .fd = self.fd, .events = std.c.POLL.IN, .revents = 0 }};
++                if (std.c.poll(&pfd, 1, 100) <= 0) continue;
++                const got = std.c.accept(self.fd, null, null);
++                if (got < 0) {
++                    if (std.c.errno(got) == .INTR) continue;
++                    continue;
++                }
++                _ = std.c.close(got);
++                left -= 1;
++            }
++        }
++    };
++    const Noop = struct {
++        fn handle(_: std.posix.SIG) callconv(.c) void {}
++    };
++    const act: std.posix.Sigaction = .{ .handler = .{ .handler = Noop.handle }, .mask = std.posix.sigemptyset(), .flags = 0 };
++    var old: std.posix.Sigaction = undefined;
++    std.posix.sigaction(.USR1, &act, &old);
++    defer std.posix.sigaction(.USR1, &old, null);
++    const signal = try std.Thread.spawn(.{}, Signal.run, .{});
++    defer signal.join();
++    const drain = try std.Thread.spawn(.{}, Drain.run, .{Drain{ .fd = server, .n = filled + 1 }});
++    defer drain.join();
++    const client: Sidecar = .{ .host = .{ 127, 0, 0, 1 }, .port = port };
++    const started = Sidecar.nowMs();
++    const fd = try client.connect(2000);
++    try std.testing.expect(Sidecar.nowMs() - started >= 100);
++    _ = c.close(fd);
++}
+diff --git a/zig/src/platform/environment_deepseek.zig b/zig/src/platform/environment_deepseek.zig
+index 20d3244d..4797767c 100644
+--- a/zig/src/platform/environment_deepseek.zig
++++ b/zig/src/platform/environment_deepseek.zig
+@@ -53,11 +53,11 @@ fn Rules(comptime Rule: type) type {
+             .{ .name = "TF_DSV41_LIN2_WK", .scope = .dsv41, .kind = .u32, .only = &.{ 4, 8 }, .trim = " \t\r\n", .forms = "a whole count 4 / 8 (default both)" },
+             .{ .name = "TF_DSV41_L2PF", .scope = .dsv41, .kind = .word, .words = &.{ "0", "off", "none", "false", "1", "on", "true", "bulk" }, .word_values = &.{ 0, 0, 0, 0, 1, 1, 1, 1 }, .fold = true, .trim = " \t", .forms = "0 or off or none or false or 1 or on or true or bulk" },
+             .{ .name = "TF_DSV41_L2PF_ROWS", .scope = .dsv41, .kind = .u32, .trim = " \t", .forms = "a whole count 0..4294967295 (default 16)" },
+-            .{ .name = "TF_DSV41_L2PF_MB", .scope = .dsv41, .kind = .signed_real, .trim = " \t", .forms = "any finite number (default emitter value)" },
++            .{ .name = "TF_DSV41_L2PF_MB", .scope = .dsv41, .kind = .signed_real, .trim = " \t", .max = 17592186044415, .forms = "a finite number up to 17592186044415 (default emitter value)" },
+             .{ .name = "TF_DSV41_L2PF_CHUNK_KB", .scope = .dsv41, .kind = .signed_real, .trim = " \t", .forms = "any finite number (default emitter value)" },
+             .{ .name = "TF_DSV41_L2PF_PACE_GBPS", .scope = .dsv41, .kind = .signed_real, .trim = " \t", .forms = "any finite number (default emitter value)" },
+             .{ .name = "TF_DSV41_L2PF_PACE_CTAS", .scope = .dsv41, .kind = .signed_real, .trim = " \t", .forms = "any finite number (default emitter value)" },
+-            .{ .name = "TF_DSV41_L2PF_DELAY_US", .scope = .dsv41, .kind = .signed_real, .trim = " \t", .forms = "any finite number (default emitter value)" },
++            .{ .name = "TF_DSV41_L2PF_DELAY_US", .scope = .dsv41, .kind = .signed_real, .trim = " \t", .max = 9223372036854775, .forms = "a finite number up to 9223372036854775 (default emitter value)" },
+             .{ .name = "TF_DSV41_L2PF_SITES", .scope = .dsv41, .kind = .word_set, .words = &.{ "x", "o", "f" }, .fold = true, .split = ",", .items = 3, .trim = " \t", .forms = "comma-separated x, o or f, three entries" },
+             .{ .name = "TF_DSV41_L2PF_PACE_SITES", .scope = .dsv41, .kind = .word_set, .words = &.{ "x", "f" }, .fold = true, .split = ",", .items = 2, .trim = " \t", .forms = "comma-separated x or f, two entries" },
+             .{ .name = "TF_DSV41_L2PF_AT", .scope = .dsv41, .kind = .word_set, .words = &.{"before"}, .fold = true, .split = ",", .items = 1, .trim = " \t", .forms = "one comma-separated before entry (any case)" },
+diff --git a/zig/src/platform/environment_dsv41_rules.zig b/zig/src/platform/environment_dsv41_rules.zig
+index 058a6b37..024e95a4 100644
+--- a/zig/src/platform/environment_dsv41_rules.zig
++++ b/zig/src/platform/environment_dsv41_rules.zig
+@@ -39,10 +39,10 @@ pub const rules = [_]Rule{
+     .{ .name = "TF_DSV41_L2PF_O_NO_IX", .scope = .dsv41, .kind = .flag, .forms = "0 or 1" },
+     .{ .name = "TF_DSV41_L2PF_SKIP_IX", .scope = .dsv41, .kind = .flag, .forms = "0 or 1 (omit ix_wq_b from site .x L2PF when short-context indexer skip is active; default 1)" },
+     .{ .name = "TF_DSV41_L2PF_F2", .scope = .dsv41, .kind = .flag, .forms = "0 or 1" },
+-    .{ .name = "TF_DSV41_L2PF_O_MB", .scope = .dsv41, .kind = .real, .forms = "per-site L2PF budget in MiB for site .o (0 = TF_DSV41_L2PF_MB)" },
+-    .{ .name = "TF_DSV41_L2PF_F_MB", .scope = .dsv41, .kind = .real, .forms = "per-site L2PF budget in MiB for site .f (0 = TF_DSV41_L2PF_MB)" },
+-    .{ .name = "TF_DSV41_L2PF_X_MB", .scope = .dsv41, .kind = .real, .forms = "per-site L2PF budget in MiB for site .x (0 = TF_DSV41_L2PF_MB)" },
+-    .{ .name = "TF_DSV41_L2PF_HEAD_MB", .scope = .dsv41, .kind = .real, .forms = "L2PF budget in MiB for lm_head after last layer (0 = off)" },
++    .{ .name = "TF_DSV41_L2PF_O_MB", .scope = .dsv41, .kind = .real, .max = 17592186044415, .forms = "per-site L2PF budget in MiB for site .o up to 17592186044415 (0 = TF_DSV41_L2PF_MB)" },
++    .{ .name = "TF_DSV41_L2PF_F_MB", .scope = .dsv41, .kind = .real, .max = 17592186044415, .forms = "per-site L2PF budget in MiB for site .f up to 17592186044415 (0 = TF_DSV41_L2PF_MB)" },
++    .{ .name = "TF_DSV41_L2PF_X_MB", .scope = .dsv41, .kind = .real, .max = 17592186044415, .forms = "per-site L2PF budget in MiB for site .x up to 17592186044415 (0 = TF_DSV41_L2PF_MB)" },
++    .{ .name = "TF_DSV41_L2PF_HEAD_MB", .scope = .dsv41, .kind = .real, .max = 17592186044415, .forms = "L2PF budget in MiB for lm_head after last layer up to 17592186044415 (0 = off)" },
+     .{ .name = "TF_DSV41_L2PF_ENGRAM_LATE", .scope = .dsv41, .kind = .flag, .forms = "0 or 1 (defer L1/L14 .x prefetch until after engram.wkv GEMM)" },
+     .{ .name = "TF_DSV41_ENGRAM_WKV_SHARD", .scope = .dsv41, .kind = .flag, .forms = "0 or 1 (shard engram.wkv output rows across TP ranks; default 1)" },
+     .{ .name = "TF_DSV41_ENGRAM_WKV_FP8", .scope = .dsv41, .kind = .flag, .forms = "0 or 1 (opt-in: quantize engram.wkv to FP8 E4M3 + per-row FP32 scale on upload; default 0)" },
+@@ -142,7 +142,7 @@ pub const rules = [_]Rule{
+     .{ .name = "TF_DSV41_PREFILL_CONCURRENT", .scope = .dsv41, .kind = .u64, .trim = " ", .forms = "a whole unsigned 64-bit prompt count" },
+     .{ .name = "TF_DSV41_SHORT_RESERVE_LANES", .scope = .dsv41, .kind = .u64, .trim = " ", .forms = "a whole unsigned 64-bit lane count" },
+     .{ .name = "TF_DSV41_SHORT_MAX_TOKENS", .scope = .dsv41, .kind = .u64, .trim = " ", .forms = "a whole unsigned 64-bit token count" },
+-    .{ .name = "TF_DSV41_PREFILL_SAVE_ROWS", .scope = .dsv41, .kind = .u64, .trim = " ", .forms = "0 or a multiple of 16 of at least 64 (a prefilling prompt's snapshot every this many rows, the last one kept; unset: 0, off)" },
++    .{ .name = "TF_DSV41_PREFILL_SAVE_ROWS", .scope = .dsv41, .kind = .u64, .trim = " ", .min = 64, .multiple = 16, .zero_ok = true, .forms = "0 or a multiple of 16 of at least 64 (a prefilling prompt's snapshot every this many rows, the last one kept; unset: 0, off)" },
+     .{ .name = "TF_DSV41_PREFILL_ADAPT_MIN", .scope = .dsv41, .kind = .u64, .trim = " ", .min = 16, .forms = "a whole row count of at least 16" },
+     .{ .name = "TF_DSV41_FLOOR_HARD_GIB", .scope = .dsv41, .kind = .positive_real, .trim = " ", .forms = "a finite GiB amount greater than 0" },
+     .{ .name = "TF_DSV41_PF_WS_FLOOR_GIB", .scope = .dsv41, .kind = .real, .forms = "a finite GiB amount of at least 0" },
+diff --git a/zig/src/server/chat_generation.zig b/zig/src/server/chat_generation.zig
+index a913503b..cd7cd9fc 100644
+--- a/zig/src/server/chat_generation.zig
++++ b/zig/src/server/chat_generation.zig
+@@ -118,14 +118,16 @@ pub const Generation = struct {
+         const raw = std.c.getenv(name) orelse return default;
+         const v = std.mem.trim(u8, std.mem.span(raw), " \t\r\n");
+         if (v.len == 0) return default;
+-        return std.fmt.parseFloat(f64, v) catch default;
++        const x = std.fmt.parseFloat(f64, v) catch return default;
++        return if (std.math.isFinite(x)) x else default;
+     }
+ 
+     fn paceCfg() PaceCfg {
++        const ceiling_ms = 24.0 * 60.0 * 60.0 * 1000.0;
+         const on = envFlag("TF_SSE_PACE", true);
+-        const min_ms = @max(1.0, envFloat("TF_SSE_PACE_MIN_MS", 6.0));
+-        const max_ms = @max(min_ms, envFloat("TF_SSE_PACE_MAX_MS", 24.0));
+-        const hold_ms = @max(0.0, envFloat("TF_SSE_PACE_HOLD_MS", 35.0));
++        const min_ms = std.math.clamp(envFloat("TF_SSE_PACE_MIN_MS", 6.0), 1.0, ceiling_ms);
++        const max_ms = std.math.clamp(envFloat("TF_SSE_PACE_MAX_MS", 24.0), min_ms, ceiling_ms);
++        const hold_ms = std.math.clamp(envFloat("TF_SSE_PACE_HOLD_MS", 35.0), 0.0, ceiling_ms);
+         return .{ .enabled = on, .min_ms = min_ms, .max_ms = max_ms, .hold_ms = hold_ms };
+     }
+ 
+@@ -669,3 +671,26 @@ fn neverClosed(text: []const u8, m: reply_text.Markers, close_at: ?reply_text.Cl
+     for (reply_text.openersOf(m).calls) |c| if (reply_text.findTag(text, 0, c[0]) != null) return false;
+     return true;
+ }
++
++test "SSE pacer env: non-finite and overflowing values keep finite bounded delays" {
++    const env = @import("sys").env;
++    const names = [_][*:0]const u8{ "TF_SSE_PACE_MIN_MS", "TF_SSE_PACE_MAX_MS", "TF_SSE_PACE_HOLD_MS" };
++    for (names) |name| _ = env.unsetenv(name);
++    defer for (names) |name| {
++        _ = env.unsetenv(name);
++    };
++    for ([_][*:0]const u8{ "nan", "inf", "-inf", "1e308", "1e309", "-1e309", "garbage" }) |raw| {
++        for (names) |name| try std.testing.expectEqual(@as(c_int, 0), env.setenv(name, raw, 1));
++        const c = Generation.paceCfg();
++        try std.testing.expect(std.math.isFinite(c.min_ms));
++        try std.testing.expect(std.math.isFinite(c.max_ms));
++        try std.testing.expect(std.math.isFinite(c.hold_ms));
++        try std.testing.expect(c.min_ms >= 1.0);
++        try std.testing.expect(c.max_ms >= c.min_ms);
++        try std.testing.expect(c.hold_ms >= 0.0);
++        try std.testing.expect(c.min_ms <= 86_400_000.0);
++        try std.testing.expect(c.max_ms <= 86_400_000.0);
++        try std.testing.expect(c.hold_ms <= 86_400_000.0);
++        try std.testing.expect(@max(c.max_ms, c.hold_ms) * 1e6 < 9.0e18);
++    }
++}
+diff --git a/zig/src/server/tool_dsml_stream.zig b/zig/src/server/tool_dsml_stream.zig
+index 07d71d49..ddadcb5b 100644
+--- a/zig/src/server/tool_dsml_stream.zig
++++ b/zig/src/server/tool_dsml_stream.zig
+@@ -30,6 +30,7 @@ pub const Dsml = struct {
+     sent: usize = 0, // the block's headers that went out
+     typed: bool = false, // the open value is JSON (``string="false"``)
+     inferred: bool = false, // the open value omitted ``string=...``: finite JSON if valid, else string
++    pending_key: ?[]const u8 = null, // a typed/inferred key held until its JSON value parses
+     param_depth: usize = 0, // nesting depth of parameter tags inside the open value
+     invoke_depth: usize = 0, // nesting depth of complete nested invokes inside the open value
+     block_depth: usize = 0, // nesting depth of nested block openers inside the open value
+@@ -62,11 +63,20 @@ pub fn cut(s: anytype, text: []const u8, out: *std.ArrayList(Value)) Allocator.E
+     if (d.stage != .value) return;
+     const p_close = d.param_close orelse d.sp.param_close;
+     const end = text.len - closerTail(text[@min(d.from, text.len)..], d.sp, p_close);
++    if (d.typed or d.inferred) try emitPendingKey(s, out, d);
+     try sendValue(s, text, end, out);
+     if (d.typed or d.inferred) try send(s, out, try s.a.dupe(u8, s.buffer.items)); // the value never closed
+     s.pos = end;
+ }
+ 
++/// Emit the key of a typed/inferred value once the value is known to be presentable.
++fn emitPendingKey(s: anytype, out: *std.ArrayList(Value), d: *Dsml) Allocator.Error!void {
++    const quoted = d.pending_key orelse return;
++    try send(s, out, try std.mem.concat(s.a, u8, &.{ if (s.args_open) "," else "{", quoted, ":" }));
++    s.args_open = true;
++    d.pending_key = null;
++}
++
+ /// Between invokes: the next whole invoke opener, or the block's closer once it made a call.
+ fn invokes(s: anytype, text: []const u8) Next {
+     const d = &s.dsml;
+@@ -194,8 +204,12 @@ fn key(s: anytype, text: []const u8, out: *std.ArrayList(Value)) Allocator.Error
+         return if (std.mem.startsWith(u8, string_flag, flag) or std.mem.startsWith(u8, json_flag, flag) or std.mem.startsWith(u8, bare_flag, flag)) .wait else .rejected;
+     }
+     const quoted = try json.quote(s.a, text[d.from..at], .{ .ascii = false });
+-    try send(s, out, try std.mem.concat(s.a, u8, &.{ if (s.args_open) "," else "{", quoted, if (typed or inferred) ":" else ":\"" }));
+-    s.args_open = true;
++    if (typed or inferred) {
++        d.pending_key = quoted;
++    } else {
++        try send(s, out, try std.mem.concat(s.a, u8, &.{ if (s.args_open) "," else "{", quoted, ":\"" }));
++        s.args_open = true;
++    }
+     d.typed = typed;
+     d.inferred = inferred;
+     d.from = at + (if (typed) json_flag.len else if (is_string) string_flag.len else bare_flag.len);
+@@ -227,14 +241,19 @@ fn value(s: anytype, text: []const u8, out: *std.ArrayList(Value)) Allocator.Err
+                         .err => return .rejected,
+                     };
+                     if (!tool_params.finiteJson(s.buffer.items) or !tool_params.finiteDecoded(v)) return .invalid;
++                    try emitPendingKey(s, out, d);
+                     try send(s, out, try json.stringify(s.a, v, .{ .ascii = false, .compact = true }));
+                 } else if (d.inferred) {
+                     switch (try json.parseText(s.a, s.buffer.items)) {
+                         .ok => |v| {
+                             if (!tool_params.finiteJson(s.buffer.items) or !tool_dsml.allFiniteFloats(v)) return .invalid;
++                            try emitPendingKey(s, out, d);
+                             try send(s, out, try json.stringify(s.a, v, .{ .ascii = false, .compact = true }));
+                         },
+-                        .err => try send(s, out, try json.quote(s.a, s.buffer.items, .{ .ascii = false })),
++                        .err => {
++                            try emitPendingKey(s, out, d);
++                            try send(s, out, try json.quote(s.a, s.buffer.items, .{ .ascii = false }));
++                        },
+                     }
+                 } else try send(s, out, "\"");
+                 d.at = lt + p_close.len;
+diff --git a/zig/src/server/tool_dsml_stream_test.zig b/zig/src/server/tool_dsml_stream_test.zig
+index 7de07dca..23db533b 100644
+--- a/zig/src/server/tool_dsml_stream_test.zig
++++ b/zig/src/server/tool_dsml_stream_test.zig
+@@ -297,7 +297,7 @@ test "a DSML block that breaks after a header went out: the whole reply keeps it
+     const head = try std.mem.concat(a, u8, &.{ sp.open, sp.invoke_open, "lookup\">", sp.param_open, "q\" string=\"true\">a", sp.param_close, sp.param_open });
+     const cases = [_]struct { []const u8, []const u8 }{
+         .{ try std.mem.concat(a, u8, &.{ head, "n\" string=\"yes\">3", sp.param_close, sp.invoke_close, sp.close }), "{\"q\":\"a\"" },
+-        .{ try std.mem.concat(a, u8, &.{ head, "n\" string=\"false\">{oops", sp.param_close, sp.invoke_close, sp.close }), "{\"q\":\"a\",\"n\":" },
++        .{ try std.mem.concat(a, u8, &.{ head, "n\" string=\"false\">{oops", sp.param_close, sp.invoke_close, sp.close }), "{\"q\":\"a\"" },
+         .{ try std.mem.concat(a, u8, &.{ head, "n\" string=\"true\">b", sp.param_close, sp.invoke_close, sp.invoke_open, "launch\">", sp.invoke_close, sp.close }), "{\"q\":\"a\",\"n\":\"b\"}" },
+     };
+     for (cases) |case| {
+@@ -368,3 +368,17 @@ test "a cut DSML value replays from the stream; a cut before the invoke name mak
+         try std.testing.expectEqualStrings(case[1], try joined(a, out.items));
+     }
+ }
++
++test "a rejected typed DSML parameter emits no partial argument key" {
++    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
++    defer arena.deinit();
++    const a = arena.allocator();
++    const tools = try toolsOf(a);
++    const sp = &spellings[1];
++    const text = try block(a, sp, &.{try std.mem.concat(a, u8, &.{
++        sp.invoke_open, "lookup\">", sp.param_open, "q\" string=\"false\">oops", sp.param_close, sp.invoke_close,
++    })});
++    try std.testing.expect((try tool_parse.parse(a, text, tools, null)).calls == null);
++    const deltas = try bytewise(a, tools, text);
++    try std.testing.expectEqualStrings("", try joined(a, deltas));
++}
+diff --git a/zig/src/sessions/store.zig b/zig/src/sessions/store.zig
+index 981d9fce..10c74496 100644
+--- a/zig/src/sessions/store.zig
++++ b/zig/src/sessions/store.zig
+@@ -592,7 +592,7 @@ pub const Store = struct {
+         if (!s.index.has(new)) return;
+         const pos = s.entry(new).pos;
+         const key = s.entry(new).key;
+-        if (last.*) |old| if (old.id != new and old.pos < pos and s.index.has(old.id) and std.mem.eql(u8, &s.entry(old.id).key, &old.key)) {
++        if (last.*) |old| if (old.id != new and old.pos < pos and s.index.holds(old.id, old.pos, old.key)) {
+             _ = try s.retire(old.id);
+         };
+         last.* = if (pos > 0 and pos % every == 0) .{ .id = new, .key = key, .pos = pos } else null;
+diff --git a/zig/src/sessions/store_test.zig b/zig/src/sessions/store_test.zig
+index 9a0b96ab..750ac98a 100644
+--- a/zig/src/sessions/store_test.zig
++++ b/zig/src/sessions/store_test.zig
+@@ -448,6 +448,34 @@ test "rolling checkpoints: a checkpoint still in RAM is retired from RAM, and on
+     try testing.expect(r.disk.by_key.contains(key2) and r.store.index.lookup(key2) != null);
+ }
+ 
++test "rolling checkpoints: a previous checkpoint already dropped is not retired a second time" {
++    const gpa = testing.allocator;
++    var tmp = testing.tmpDir(.{});
++    defer tmp.cleanup();
++    const root = try tmpRoot(gpa, &tmp, "rolling-dropped");
++    defer gpa.free(root);
++    const every: u64 = 4 * page;
++    const ids = try chatIds(gpa, 1, 20 * page);
++    defer gpa.free(ids);
++    var r: Rank = undefined;
++    try r.init(gpa, root, 1, 0, .{});
++    defer r.deinit();
++    const s = try r.pool.newSlot(64 * page);
++    var last: ?Store.Checkpoint = null;
++    const c1 = (try promptSave(gpa, &r, s, ids, 0, every)).?;
++    try r.store.rollCheckpoint(&last, every, c1);
++    const other = (try promptSave(gpa, &r, s, ids, 2 * every, 10 * page)).?;
++    try r.store.drop(c1);
++    try testing.expect(!r.store.index.has(c1) or !r.store.index.get(c1).live);
++    try r.store.drop(other);
++    const c2 = (try promptSave(gpa, &r, s, ids, every, 2 * every)).?;
++    try testing.expect(c2 != c1);
++    try r.store.rollCheckpoint(&last, every, c2);
++    try testing.expectEqual(c2, last.?.id);
++    try testing.expectEqual(@as(u64, 0), r.store.stats.retired);
++    _ = try s.releaseAll();
++}
++
+ test "zero chat or byte budgets evict idle residency while null remains unlimited" {
+     const gpa = testing.allocator;
+     var tmp = testing.tmpDir(.{});

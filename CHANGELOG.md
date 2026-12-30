@@ -1,5 +1,11 @@
 # Changelog
 
+## 2026-12-30 (fork fix; patch `0183`)
+
+- **Patch `0183`** (`0183-fix-0183-latent-bug-fixes.patch`): fixes twelve latent bugs found while auditing the patch series, each with a regression test and A/B verification:
+  - `Store.rollCheckpoint` double-free/prefix-tree corruption after eviction (`sessions/store.zig`), `Sidecar` `poll` EINTR and `writeAll` EAGAIN handling (`vision_sidecar.zig`), RoCE `hostGatherAt` waiting on unused HCAs (`fabric/tp/roce.zig`), and `vision_pieces.mergeCuts` re-enforcing the cut gap (`kv/vision_pieces.zig`);
+  - DSML partial typed-argument key leak on rejection (`server/tool_dsml_stream.zig`), `PREFILL_SAVE_ROWS` rule constraints, short-reserve wait-reason accounting, reindex candidate-block `@divExact` guard, L2PF MB/DELAY env overflow guards, SSE pacer non-finite/overflow guards, and CUDA `dense3.cu` host shared-memory formula (`M=9..12`).
+
 ## 2026-12-29 (fork fix; patch `0182`)
 
 - **Patch `0182`** (`0182-sessions-0182-nvme-prefix-rewind-shorter-prompt.patch`): removes patch 0169's page-fit guard in `Store.findInside` that rejected NVMe-parked (and in-flight-parked) entries whenever the prompt was shorter than the stored entry, restoring patch 0144's prefix-only NVMe rewind for shrunk/compacted prompts and updating the 0169 tests to expect the shared-prefix hit.

@@ -68,7 +68,7 @@ cp scripts/local.sh.example scripts/local.sh
 # Download the EXL3 mul1 checkpoint (198 GiB) to MODEL_DIR on the head; prepare.sh does not fetch it, only syncs it to the worker
 hf download Mia-AiLab/DeepSeek-V4.1-Flash-1214-EXL3-v3-2.9bpw \
   --local-dir ~/models/hf/DeepSeek-V4.1-Flash-1214-EXL3-v3-2.9bpw
-./scripts/prepare.sh   # builds Docker image (0001-0183), syncs weights, downloads (~189 GiB) and packs Engram, generates sm_121 AOT assets
+./scripts/prepare.sh   # builds Docker image (0001-0184), syncs weights, downloads (~189 GiB) and packs Engram, generates sm_121 AOT assets
 ./start.sh             # launches rank 1 on worker, rank 0 on head, runs smoke test
 
 # Or serve the DERISKED EXL3 variant (reuses the same packed Engram shards):
@@ -89,6 +89,8 @@ python3 tools/bench.py --suite decode,multi --streams 4
 python3 tools/vision_order.py                       # optional, requires vision and eight images per request
 python3 tools/vision_order.py --reuse               # optional, requires vision, two images and prompt caching
 ```
+
+The Docker builder keeps the patched source tree and both Zig caches in BuildKit cache mounts, syncing the tree with `rsync --checksum` without refreshing timestamps on unchanged files. Patch `0184` also makes the `nvcc --version` probe cacheable and ties it to the compiler binary, so a rebuild after a patch change reuses CUDA fatbins and Zig outputs for unchanged sources (changing a `.cu` still recompiles that fatbin and the Zig executables that embed it). On `spark1`, a full build after introducing the cache compiled in 732 s; an immediate unchanged rebuild took 30 s total (16.4 s in the builder layer) and produced identical `tensorfold-dsv41` and `tf-dsv41` binaries. The first build after the cache is introduced or cleared still compiles everything once.
 
 ### Run at boot (systemd user unit)
 

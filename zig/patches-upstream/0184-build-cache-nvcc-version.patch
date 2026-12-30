@@ -1,0 +1,80 @@
+diff --git a/zig/build/cuda.zig b/zig/build/cuda.zig
+index 25abc6e0..884c749d 100644
+--- a/zig/build/cuda.zig
++++ b/zig/build/cuda.zig
+@@ -2,6 +2,7 @@
+ const std = @import("std");
+ const exlr8_build = @import("exlr8.zig");
+ const catalog = @import("cuda_kernels.zig");
++pub const compilerInput = @import("cuda_fatbin.zig").compilerInput;
+ pub const Kernel = catalog.Kernel;
+ pub const kernels = catalog.kernels;
+ pub const runtime = @import("cuda_runtime.zig").runtime;
+@@ -67,7 +68,10 @@ pub fn targets(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bu
+     // the compiler's version text is an input of every fatbin, so a new nvcc rebuilds them all
+     const version: ?std.Build.LazyPath = if (prebuilt == null and nvcc != null) blk: {
+         const run = b.addSystemCommand(&.{ nvcc.?, "--version" });
+-        run.has_side_effects = true;
++        // Keep the capture cached between builds, but include the compiler binary
++        // itself as an input: a changed nvcc still invalidates every fatbin, while
++        // an unchanged compiler reuses the captured version text (and its mtime).
++        run.addFileInput(@import("cuda_fatbin.zig").compilerInput(b, nvcc.?));
+         break :blk run.captureStdOut(.{});
+     } else null;
+     const compiler_check: ?*std.Build.Step = if (version) |v| @import("cuda_compiler.zig").checkStep(b, v, sms, opts.native_fp_decode) else null;
+@@ -90,7 +94,7 @@ pub fn targets(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bu
+     // MiniMax H3's kernel image: its library and the contract's runner take it
+     const h3_image = if (nvcc) |tool| fatbin(b, tool, version orelse blk: {
+         const run = b.addSystemCommand(&.{ tool, "--version" });
+-        run.has_side_effects = true;
++        run.addFileInput(@import("cuda_fatbin.zig").compilerInput(b, tool));
+         break :blk run.captureStdOut(.{});
+     }, catalog.standalone[0], sms) else null;
+     @import("h3_host.zig").library(b, target, optimize, h3_image);
+diff --git a/zig/build/cuda_fatbin.zig b/zig/build/cuda_fatbin.zig
+index 18c1e314..7ec1724f 100644
+--- a/zig/build/cuda_fatbin.zig
++++ b/zig/build/cuda_fatbin.zig
+@@ -9,6 +9,14 @@ pub const Target = catalog.Target;
+ pub const Profile = catalog.Profile;
+ pub const profile = catalog.profile;
+ 
++/// The compiler binary as a cache input for version probes: a path stays a path,
++/// while a bare command name is resolved through Build's lazy PATH lookup.
++pub fn compilerInput(b: *std.Build, compiler: []const u8) std.Build.LazyPath {
++    if (std.fs.path.isAbsolute(compiler)) return b.graph.cwdRelativePath(compiler);
++    if (std.mem.indexOfScalar(u8, compiler, '/') != null) return b.path(compiler);
++    return b.findProgramLazy(.{ .names = &.{compiler} });
++}
++
+ /// A prebuilt release image of `k`, or an empty stand-in from `empty` when `sms` holds no target `k` builds for.
+ pub fn releaseImage(b: *std.Build, empty: *std.Build.Step.WriteFile, dir: []const u8, k: Kernel, sms: []const u8) std.Build.LazyPath {
+     if (!catalog.anyImage(&.{k}, sms)) return empty.add(b.fmt("unsupported-{s}.fatbin", .{k.name}), "");
+diff --git a/zig/build/dsv41_images.zig b/zig/build/dsv41_images.zig
+index 87cc20f2..d378473e 100644
+--- a/zig/build/dsv41_images.zig
++++ b/zig/build/dsv41_images.zig
+@@ -24,7 +24,9 @@ pub fn images(b: *std.Build, nvcc: ?[]const u8, prebuilt: ?[]const u8) ?*const I
+             path.* = if (std.Io.Dir.cwd().access(b.graph.io, file, .{})) |_| b.graph.cwdRelativePath(file) else |_| null;
+         }
+     } else if (nvcc) |compiler| {
+-        const version = b.addSystemCommand(&.{ compiler, "--version" }).captureStdOut(.{});
++        const version_run = b.addSystemCommand(&.{ compiler, "--version" });
++        version_run.addFileInput(cuda_build.compilerInput(b, compiler));
++        const version = version_run.captureStdOut(.{});
+         for (list.units, &result.units) |unit, *path| path.* = cuda_build.fatbin(b, compiler, version, unit, "121");
+         for (extra, &result.optional) |unit, *path| path.* = cuda_build.fatbin(b, compiler, version, unit, "121");
+     } else {
+diff --git a/zig/build/gpu_compile.zig b/zig/build/gpu_compile.zig
+index b57bece4..1f295155 100644
+--- a/zig/build/gpu_compile.zig
++++ b/zig/build/gpu_compile.zig
+@@ -10,7 +10,7 @@ pub fn steps(b: *std.Build, nvcc_option: ?[]const u8, all: *std.Build.Step) void
+     };
+     // Match fatbins: one compiler-version input and one multi-SASS image per registered kernel.
+     const version_run = b.addSystemCommand(&.{ nvcc, "--version" });
+-    version_run.has_side_effects = true;
++    version_run.addFileInput(@import("cuda_fatbin.zig").compilerInput(b, nvcc));
+     const version = version_run.captureStdOut(.{});
+     for (catalog.kernels ++ catalog.standalone ++ @import("dsv41_units.zig").units ++ @import("dsv41_units.zig").optional) |kernel| {
+         const image = @import("cuda_fatbin.zig").fatbin(b, nvcc, version, kernel, targets.cuda_sms);

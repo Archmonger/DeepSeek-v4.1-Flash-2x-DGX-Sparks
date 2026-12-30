@@ -89,7 +89,7 @@ image_hash() {
 }
 TAG_BASE="dsv41-mul1-tp2"
 IMAGE="${IMAGE:-tensorfold-dsv41:$TAG_BASE-$(image_hash)}"
-CONTAINER_NAME="${CONTAINER_NAME:-dsv41-1017-exl3-tf}"
+CONTAINER_NAME="${CONTAINER_NAME:-tensorfold-ds41-exl3}"
 
 # ---------------------------------------------------------------- serving
 HOST="${HOST:-0.0.0.0}"

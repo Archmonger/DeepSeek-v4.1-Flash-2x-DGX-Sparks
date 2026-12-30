@@ -4,8 +4,8 @@ engine ends with status 75 when the rank pair breaks (TF_DS_PAIR_BROKEN unset; `
 Restarting the pair is not its job (a supervisor's, docs/systemd.md, or the caller's). Against a running server:
 
     python3 -I tools/pair_check.py --url http://127.0.0.1:8888 --streams 8 --kill-cmd "K" --end-deadline 60 \\
-        --exit-cmd "docker inspect -f '{{.State.Status}} {{.State.ExitCode}}' dsv41-1017-exl3-tf" \\
-        --expect-log "docker logs dsv41-1017-exl3-tf::exiting with status 75" --receipt r.json
+        --exit-cmd "docker inspect -f '{{.State.Status}} {{.State.ExitCode}}' tensorfold-ds41-exl3" \\
+        --expect-log "docker logs tensorfold-ds41-exl3::exiting with status 75" --receipt r.json
 
 Checks (PASS / FAIL / SKIP; exit 1 on a FAIL):
   decoding       every stream had its first token before the kill and none had ended (the pair was busy: the stall

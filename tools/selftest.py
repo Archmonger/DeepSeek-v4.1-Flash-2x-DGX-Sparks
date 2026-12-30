@@ -576,7 +576,7 @@ STUBS = {
                  '  stop) rm -f "$STUB/active" "$STUB/health" "$STUB/container" ;; esac',
     # docker ps -a / inspect (the tf.recipe.port label: $STUB/label, empty for the daily's container)
     "docker": 'echo "docker $*" >>"$STUB/calls"; case "$1" in\n'
-              '  ps) [[ -f "$STUB/container" ]] && echo dsv41-1017-exl3-tf; true ;;\n'
+              '  ps) [[ -f "$STUB/container" ]] && echo tensorfold-ds41-exl3; true ;;\n'
               '  inspect) [[ -f "$STUB/container" ]] || exit 1; [[ "$*" == *tf.recipe.port* ]] && { cat "$STUB/label" 2>/dev/null || echo "<no value>"; }; [[ "$*" == *State.Pid* ]] && echo 4242; true ;; esac',
     # ssh [opts] HOST CMD: run CMD here (the worker shares the stub state)
     "ssh": 'while [[ "${1:-}" == -* ]]; do [[ "$1" == -o ]] && shift; shift; done; shift; exec bash -c "$*"',

@@ -12,7 +12,7 @@ Use this to serve **DeepSeek-V4.1-Flash** (`EXL3 1.7.1`, `2.92 bpw`) on two NVID
 
 ## Performance
 
-### Decode — SparkDash Structured (`400 tokens`, `temp 0.0`, thinking off, `top_k 20`)
+### Decode — SparkDash Structured (`400 tokens`, `temp 0.0`, thinking off)
 
 | Concurrency | Aggregate (tok/s) | Per-Stream (tok/s) |    TTFT |
 | ----------- | ----------------: | -----------------: | ------: |
@@ -21,7 +21,7 @@ Use this to serve **DeepSeek-V4.1-Flash** (`EXL3 1.7.1`, `2.92 bpw`) on two NVID
 | **×3**      |         **231.9** |           **81.8** | `456ms` |
 | **×4**      |         **275.0** |           **74.7** | `625ms` |
 
-### Decode — SparkDash Code (`2048 tokens`, `temp 1.0`, thinking on, `top_k 20`)
+### Decode — SparkDash Code (`2048 tokens`, `temp 1.0`, thinking on)
 
 | Concurrency | Aggregate (tok/s) | Per-Stream (tok/s) |    TTFT |
 | ----------- | ----------------: | -----------------: | ------: |
@@ -30,7 +30,7 @@ Use this to serve **DeepSeek-V4.1-Flash** (`EXL3 1.7.1`, `2.92 bpw`) on two NVID
 | **×3**      |         **128.0** |           **47.2** | `555ms` |
 | **×4**      |         **139.9** |           **43.5** | `740ms` |
 
-### Decode — SparkDash Prose (`2048 tokens`, `temp 1.0`, thinking on, `top_k 20`)
+### Decode — SparkDash Prose (`2048 tokens`, `temp 1.0`, thinking on)
 
 | Concurrency | Aggregate (tok/s) | Per-Stream (tok/s) |    TTFT |
 | ----------- | ----------------: | -----------------: | ------: |

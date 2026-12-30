@@ -25,7 +25,7 @@ assignees: ""
 - Hardware: <!-- e.g. 2x DGX Spark (GB10, 128 GB unified memory each), one QSFP cable between the CX7 ports -->
 - Memory available before launch, on both Sparks: <!-- `free -g`; other GPU workloads running? -->
 - Image: <!-- `docker images | grep tensorfold-dsv41`, or the ghcr.io tag you pulled -->
-- Engine: <!-- `docker exec dsv41-1017-exl3-tf tensorfold-native --version`, and TF_REF / INPUTS_REF / KIT_REF if you changed them -->
+- Engine: <!-- `docker exec tensorfold-ds41-exl3 tensorfold-native --version`, and TF_REF / INPUTS_REF / KIT_REF if you changed them -->
 - `start.sh` invocation: <!-- e.g. `./start.sh`, or `PARALLEL=2 ./start.sh restart --max-tokens 16384` -->
 - Changed settings: <!-- environment, scripts/local.sh or .env: CONTEXT, PARALLEL, ROUND_ROWS, DRAFTS, RDMA, GRAPHS, SIDE, PREFETCH, ENGRAM_AIO, WORKER_*, TENSORFOLD_* / TF_DS_* -->
 - Link: <!-- the "Link:" and "rank N" lines start.sh prints in step 2 (RoCE devices, GID) -->
@@ -79,7 +79,7 @@ curl -s http://<head-address>:8888/v1/chat/completions \
 
 <!--
       Paste the log output below, and say whether it came from `start.sh`, `scripts/prepare.sh`,
-      `docker logs dsv41-1017-exl3-tf` (rank 0, on the head), `ssh <worker> docker logs dsv41-1017-exl3-tf` (rank 1),
+      `docker logs tensorfold-ds41-exl3` (rank 0, on the head), `ssh <worker> docker logs tensorfold-ds41-exl3` (rank 1),
       or a client. `stop.sh` saves both ranks' logs in ~/.cache/dsv41-tensorfold/logs.
 
       Common culprits worth checking before filing:

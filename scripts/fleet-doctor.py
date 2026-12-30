@@ -190,7 +190,7 @@ print(json.dumps(out))
 def parse_config(root: Path = ROOT) -> dict:
     cfg = {
         "WORKER": "",
-        "CONTAINER_NAME": "dsv41-1017-exl3-tf",
+        "CONTAINER_NAME": "tensorfold-ds41-exl3",
         "VISION_CONTAINER": "dsv41-vision",
         "SPARK_ATTIC_SOCKET": "/run/spark-attic/attic.sock",
         "HOST": "0.0.0.0",

@@ -1,5 +1,9 @@
 # Changelog
 
+## 2026-12-30 (README settings audit; container default)
+
+- **README settings reference:** tables now show effective defaults (including engine fallbacks), document one setting per row, and omit specific patch numbers. `CONTAINER_NAME` now defaults to `tensorfold-ds41-exl3`; docs, issue template, and tools use the new name.
+
 ## 2026-12-30 (build cache; optimization)
 
 - **`zig/Dockerfile`**: keep the patched source tree in a BuildKit cache mount (`dsv41-src-*`) and sync it from `/tf-src` with `rsync --checksum` (omitting timestamps) so unchanged `.cu`/`.cuh`/Zig files preserve their inode and mtime; Zig's local cache moves to `/cache/local-zig` so NVCC fatbins and Zig outputs survive patch-only image rebuilds. Adds `rsync` to the builder stage only; runtime stage is unchanged.

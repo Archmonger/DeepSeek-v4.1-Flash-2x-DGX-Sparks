@@ -85,8 +85,8 @@ Common operations:
 ./start.sh restart                                 # restart both ranks
 ./start.sh vision                                  # replace only the vision sidecar at the current endpoint
 ./stop.sh                                          # stop both ranks and free GPU memory
-docker logs -f dsv41-1017-exl3-tf                  # rank 0 logs
-ssh <worker> docker logs -f dsv41-1017-exl3-tf     # rank 1 logs
+docker logs -f tensorfold-ds41-exl3                # rank 0 logs
+ssh <worker> docker logs -f tensorfold-ds41-exl3   # rank 1 logs
 python3 tools/bench.py --suite decode,multi --streams 4
 python3 tools/vision_order.py                       # optional, requires vision and eight images per request
 python3 tools/vision_order.py --reuse               # optional, requires vision, two images and prompt caching
@@ -118,21 +118,21 @@ Settings load in order: environment → `scripts/local.sh` → `.env` → defaul
 | Setting | Default | Description |
 | --- | --- | --- |
 | `WORKER` | _(set in `local.sh`)_ | Worker SSH target |
-| `FABRIC_PEER` | _(set in `local.sh`)_ | Worker's ConnectX-7 IPv4 address |
-| `MASTER_ADDR` | unset | Optional TP rendezvous address (`TF_TP_MASTER`) when link detection does not supply one |
+| `FABRIC_PEER` | auto (worker link address) | Worker's ConnectX-7 IPv4 address; when not set, derived from `WORKER` and the detected CX7 link |
+| `MASTER_ADDR` | auto (detected head link address) | Optional TP rendezvous address (`TF_TP_MASTER`); the detected head link address is used when not set |
 | `MASTER_PORT` | `29571` | TP rendezvous port (`TF_TP_PORT`) shared by both ranks |
 | `DERISKED` | `0` | `0`: [`Mia-AiLab/DeepSeek-V4.1-Flash-1214-EXL3-v3-2.9bpw`](https://huggingface.co/Mia-AiLab/DeepSeek-V4.1-Flash-1214-EXL3-v3-2.9bpw); `1`: [`Mia-AiLab/DeepSeek-V4.1-Flash-1214-DERISKED-EXL3-v3-2.9bpw`](https://huggingface.co/Mia-AiLab/DeepSeek-V4.1-Flash-1214-DERISKED-EXL3-v3-2.9bpw) (isolated caches + `SERVED_NAME=...-DERISKED`, reuses packed Engram shards) |
 | `MODEL_DIR` | `~/models/hf/DeepSeek-V4.1-Flash-1214-EXL3-v3-2.9bpw` | Local EXL3 `mul1` checkpoint directory on the head Spark (`...-DERISKED-EXL3-v3-2.9bpw` when `DERISKED=1`) |
 | `WORKER_MODEL_DIR` | same as `MODEL_DIR` | Checkpoint directory on the worker Spark |
 | `PREPARED_ONLY` | `0` | boot from verified `/prepared` images and `manifest.json` without raw checkpoint shards, reclaim ~199 GiB of raw checkpoint disk space per Spark |
-| `PREPARED_KEY` | unset | 64-hex-character key choosing one prepared image set when `/prepared` holds several (used with `PREPARED_ONLY=1`) |
+| `PREPARED_KEY` | none | 64-hex-character key choosing one prepared image set when `/prepared` holds several (used with `PREPARED_ONLY=1`) |
 | `BUILD_JOBS` | `4` | Parallel jobs for the native stages of the `zig/Dockerfile` image build (`libjpeg-turbo`, `libwebp`, `dsv41-serve`, `dsv41-assets`/`dsv41-engram-pack`, `grammar`); validated as a positive integer by `scripts/prepare.sh`, does not change `image_hash()`. Lower it (e.g. `1`) to keep RAM/CPU headroom on a serving host, raise it on a bigger builder |
 | `HOST` | `0.0.0.0` | API bind address |
 | `PORT` | `8888` | API port |
 | `SERVED_NAME` | `DeepSeek-V4.1-Flash-1214` | Served model name |
 | `API_KEY` | `0` | `1` requires a bearer key read from `API_KEY_FILE` (`--api-key-file`) |
 | `API_KEY_FILE` | `~/.local/state/dsv41-tensorfold/api-key` | Key file used when `API_KEY=1` (kept at mode `600`) |
-| `CONTAINER_NAME` | `dsv41-1017-exl3-tf` | Docker container name for both engine ranks |
+| `CONTAINER_NAME` | `tensorfold-ds41-exl3` | Docker container name for both engine ranks |
 | `CACHE_ROOT` | `~/.cache/dsv41-tensorfold` | Root for assets, runtime caches, sessions and logs |
 | `LOG_KEEP` | `10` | Saved engine logs kept per Spark |
 | `STALL_EXIT_S` | `300` | Seconds without progress before the engine exits so it can be restarted (`TF_DSV41_STALL_EXIT_S`) |
@@ -153,13 +153,13 @@ Settings load in order: environment → `scripts/local.sh` → `.env` → defaul
 
 | Setting | Default | Description |
 | --- | --- | --- |
-| `HF_CACHE` | `${HF_HOME:-~/.cache/huggingface}` | Hugging Face cache used for checkpoint/Engram downloads; mounted at `/hf` on rank 0 when `HEAD_NFS_SERVER` is unset |
-| `HF_TOKEN` | unset | Optional Hugging Face token exported for `scripts/prepare.sh` downloads (set it in `local.sh` or the environment, not in git) |
+| `HF_CACHE` | `${HF_HOME:-~/.cache/huggingface}` | Hugging Face cache used for checkpoint/Engram downloads; mounted at `/hf` on rank 0 when `HEAD_NFS_SERVER` is not set |
+| `HF_TOKEN` | none | Optional Hugging Face token exported for `scripts/prepare.sh` downloads (set it in `local.sh` or the environment, not in git) |
 | `HF_HUB_OFFLINE` | `1` | Forwarded to engine containers; `1` keeps runtime Hugging Face access offline, `0` allows Hub fallback |
 | `NFS_PATH` | `HF_CACHE` | NFS path mounted read-only at `/hf` on the worker (and on rank 0 when `HEAD_NFS_SERVER` is set) |
-| `NFS_SERVER` | unset | NFS server for the worker mount; unset uses the detected head address on the worker link |
+| `NFS_SERVER` | auto (detected head link address) | NFS server for the worker mount; when not set, uses the detected head address on the worker link |
 | `NFS_VOLUME` | `dsv41-1017-exl3-hf` | Docker NFS volume name on the worker |
-| `HEAD_NFS_SERVER` | unset | Optional NFS server for rank 0; setting it mounts `HEAD_NFS_VOLUME` read-only at `/hf` instead of binding `HF_CACHE` |
+| `HEAD_NFS_SERVER` | none | Optional NFS server for rank 0; setting it mounts `HEAD_NFS_VOLUME` read-only at `/hf` instead of binding `HF_CACHE` |
 | `HEAD_NFS_VOLUME` | `dsv41-hf-head` | Docker NFS volume name used on rank 0 when `HEAD_NFS_SERVER` is set |
 
 ### State, logging, and security
@@ -183,13 +183,13 @@ Settings load in order: environment → `scripts/local.sh` → `.env` → defaul
 | `KV_SPLIT` | `0` | `0` replicates the compressed MLA KV on both ranks. `1` splits it across ranks (`1,060` vs `1,790 B/token`, about `1.1 GiB/rank` less for the 1.5M pool) at a speed cost measured on this pair: prefill unchanged, decode about `0.5–2%` lower at C1 and `1–5%` lower at C4, and C4 decode during a 64K prefill `5–8%` lower (`148–155` vs `161–164 tok/s`) |
 | `TOP_CACHE` | `0` | Cache up to 4,096 keys per row during final selection and terminate radix passes once the winners are known. Sort 512 positions with warp shuffles. |
 | `STREAM_DIRECT` | `0` | Skip the gather for 2–32 splits of 512 winners. Requires `TOP_CACHE=1`. Other cases retain the existing layout. |
-| `SHORT_RESERVE_LANES` | unset (`0`) | Lanes kept for short requests (`0140`+`0149`): a long request waiting for lanes or KV pool pages lets short ones behind it start (`0` = FIFO) |
-| `SHORT_MAX_TOKENS` | `8000` | Largest uncached prompt token count that counts as short for `SHORT_RESERVE_LANES` (`0149`: ignores `max_tokens` so cached resumes with default `max_tokens` are not blocked) |
-| `PREFILL_OLDEST_PCT` | unset (`0`) | Optional minimum share (`0`–`100`) of an eligible prefill round kept for the oldest admitted prompt (try `25` if long prompts starve behind repeated short ones; larger values can delay short prompts; see [#238](https://github.com/MiaAI-Lab/DeepSeek-V4.1-Flash-1214-2x-DGX-Sparks/issues/238)) |
-| `PREFILL_SHARE` | unset (`0.5`) | Share of the time a prompt being read gets while other streams decode (above `0`, at most `1`; higher = prompts are read faster, the other streams write slower; `1` = one decode step per piece, as before `0120`) |
+| `SHORT_RESERVE_LANES` | `0` | Lanes kept for short requests: a long request waiting for lanes or KV pool pages lets short ones behind it start (`0` = FIFO) |
+| `SHORT_MAX_TOKENS` | `8000` | Largest uncached prompt token count that counts as short for `SHORT_RESERVE_LANES` (ignores `max_tokens` so cached resumes with default `max_tokens` are not blocked) |
+| `PREFILL_OLDEST_PCT` | `0` | Optional minimum share (`0`–`100`) of an eligible prefill round kept for the oldest admitted prompt (try `25` if long prompts starve behind repeated short ones; larger values can delay short prompts; see [#238](https://github.com/MiaAI-Lab/DeepSeek-V4.1-Flash-1214-2x-DGX-Sparks/issues/238)) |
+| `PREFILL_SHARE` | `0.5` | Share of the time a prompt being read gets while other streams decode (above `0`, at most `1`; higher = prompts are read faster, the other streams write slower; `1` = one decode step per piece) |
 | `PREFILL_PIECES` | `1` | `1` reads prompts in pieces between decode rounds (full 2048-row pieces while idle, capped to `PREFILL_DECODE_ROWS` while other streams decode); `0` reads each prompt whole at admission; effective with `OWN_PREFILL=1` |
 | `PREFILL_DECODE_ROWS` | `512` | Maximum prefill piece rows while other streams are decoding (`TF_DSV41_PREFILL_DECODE_ROWS`, used when `PREFILL_PIECES=1`) |
-| `SSE_PACE` | `1` | Bounded adaptive SSE pacer (`0078`): EMA-paced bursts with at most a 35 ms hold; `0` disables |
+| `SSE_PACE` | `1` | Bounded adaptive SSE pacer: EMA-paced bursts with at most a 35 ms hold; `0` disables |
 | `OWN_PREFILL` | `1` | `1` uses the native prompt-prefill path; `0` runs prompts as 16-row decode windows. Required by `IMAGES_MODE=native` and `PREFILL_PIECES=1` |
 
 ### Reasoning and output
@@ -204,8 +204,11 @@ Settings load in order: environment → `scripts/local.sh` → `.env` → defaul
 | `LOOP_GUARD_STOP` | `0` | `1` adds `--loop-guard-stop` (requires `LOOP_GUARD=1`): finishes generation where a reasoning loop fires instead of forcing `</think>` and answering (`#330`) |
 | `TOOL_GRAMMAR` | `0` | `1` exports `TENSORFOLD_TOOL_GRAMMAR=1` to enable grammar enforcement on `tool_choice: "auto"` requests (`0` keeps auto tool calls unconstrained; `TENSORFOLD_TOOL_GRAMMAR` env also supported) |
 | `TOOL_NONE_GRAMMAR` | `0` | Opt-in (`#336`): `1` exports `TENSORFOLD_TOOL_NONE_GRAMMAR=1` to suppress DSML openers during decode under `tool_choice: "none"` (uses whole-reply `excludes` on DSML, so literal DSML mentions in prose and code fences are also blocked; `0` strips suppressed envelopes post-hoc) |
-| `TOOL_NAME_ALIAS` | `0` | Opt-in `0141`: `1` exports `TENSORFOLD_TOOL_NAME_ALIAS=1` to map an unoffered DSML invoke name to the unique offered `<prefix>_<name>` or synonym (`bash`/`shell`, `read_file`/`read`, `write_file`/`write`, `edit_file`/`edit`) when its arguments fit `parameters` (`0` keeps unoffered invokes as text). Off by default: a guessed name can run a tool the model did not mean |
-| `TEMPERATURE`, `TOP_P`, `TOP_K`, `MIN_P` | unset | Optional server-default sampling flags (`--temperature`, `--top-p`, `--top-k`, `--min-p`) used when requests omit them (e.g. `TEMPERATURE=0.6`, `TOP_P=0.95`, `TOP_K=20` for long-context tool-heavy sessions; unset keeps engine defaults) |
+| `TOOL_NAME_ALIAS` | `0` | Opt-in: `1` exports `TENSORFOLD_TOOL_NAME_ALIAS=1` to map an unoffered DSML invoke name to the unique offered `<prefix>_<name>` or synonym (`bash`/`shell`, `read_file`/`read`, `write_file`/`write`, `edit_file`/`edit`) when its arguments fit `parameters` (`0` keeps unoffered invokes as text). Off by default: a guessed name can run a tool the model did not mean |
+| `TEMPERATURE` | `1.0` | Optional server-default sampling flag (`--temperature`) used when requests omit it (e.g. `TEMPERATURE=0.6` for long-context tool-heavy sessions) |
+| `TOP_P` | `1.0` | Optional server-default sampling flag (`--top-p`) used when requests omit it (e.g. `TOP_P=0.95`) |
+| `TOP_K` | `0` | Optional server-default sampling flag (`--top-k`) used when requests omit it (`0` disables top-k; e.g. `TOP_K=20`) |
+| `MIN_P` | `0.0` | Optional server-default sampling flag (`--min-p`) used when requests omit it (`0` disables min-p; e.g. `MIN_P=0.05`) |
 | `GRAMMAR` | `1` | Grammar-constrained output for `response_format` / tool schemas (`TF_DSV41_GRAMMAR`) |
 
 ### Prompt cache (sessions)
@@ -218,15 +221,15 @@ Settings load in order: environment → `scripts/local.sh` → `.env` → defaul
 | `SESSION_DISK_GIB` | `64` | NVMe space (GiB) under `/sessions` for spilled session state (`TF_DSV41_SESSION_DISK_GIB`) |
 | `SESSION_DISK` | `1` | NVMe session tier (`1`: mounts `/sessions` on both Sparks; `.tfs` files store unencrypted prompt token IDs and persist across `./stop.sh`; `0` keeps sessions RAM-only with no disk writes or `/sessions` mount) |
 | `SESSION_DISK_KEEP` | `2` | Startup folder retention (`2` newest identity folders kept on each Spark while both ranks are stopped; deletes older ones, and more down to 1 if a full new folder plus 8 GiB headroom would not fit; `all` disables deletion) |
-| `SESSION_DISK_FLOOR_GIB` | unset (`8`) | Free space in GiB that the session store leaves alone on each Spark (`0164`). Below it, or when the disk is full, a chat is dropped from the cache instead of failing the request (`0`: no check) |
-| `SESSION_ASYNC` | unset (`0`) | `1` (opt-in): chats evicted from RAM are written to NVMe in the background, and a chat being resumed is read before queued writes (`0169`, `0170`). `0` (default): each write finishes before the request that caused it goes on. Background writes trade crash durability and I/O contention for lower eviction latency |
-| `PREFILL_OWE_ALONE` | `0` | `0`: prompt pieces read while no other stream is decoding owe no fairness debt to streams that join later (`0167`); `1`: legacy behavior |
-| `PREFILL_SAVE_ROWS` | unset (`0`) | Rolling prompt checkpoint every N prefill rows, keeping only the deepest checkpoint so a cancelled prompt can resume on retry; unset/`0` disables; otherwise a multiple of 16, at least 64. A checkpoint inside an image is skipped |
-| `SESSION_REWIND` | `1` | `0143`+`0144`: a prompt that changed in the middle (edited, shortened or forked chat) resumes at the page where it parts from a saved RAM or NVMe state, after re-running 2,672 rows, instead of being read again from an older state or the start; only used when it saves more than twice those rows; `0` disables |
-| `SESSION_SKIP_COVERED` | `1` | Drop already-covered intermediate turns from RAM instead of parking redundant full snapshots to NVMe (`TF_DSV41_SESSION_SKIP_COVERED`; with `0146`, `trimRam` drops covered turns before evicting uncovered idle chats) |
+| `SESSION_DISK_FLOOR_GIB` | `8` | Free space in GiB that the session store leaves alone on each Spark. Below it, or when the disk is full, a chat is dropped from the cache instead of failing the request (`0`: no check) |
+| `SESSION_ASYNC` | `0` | `1` (opt-in): chats evicted from RAM are written to NVMe in the background, and a chat being resumed is read before queued writes. `0` (default): each write finishes before the request that caused it goes on. Background writes trade crash durability and I/O contention for lower eviction latency |
+| `PREFILL_OWE_ALONE` | `0` | `0`: prompt pieces read while no other stream is decoding owe no fairness debt to streams that join later; `1`: legacy behavior |
+| `PREFILL_SAVE_ROWS` | `0` | Rolling prompt checkpoint every N prefill rows, keeping only the deepest checkpoint so a cancelled prompt can resume on retry; `0` disables; otherwise a multiple of 16, at least 64. A checkpoint inside an image is skipped |
+| `SESSION_REWIND` | `1` | A prompt that changed in the middle (edited, shortened or forked chat) resumes at the page where it parts from a saved RAM or NVMe state, after re-running 2,672 rows, instead of being read again from an older state or the start; only used when it saves more than twice those rows; `0` disables |
+| `SESSION_SKIP_COVERED` | `1` | Drop already-covered intermediate turns from RAM instead of parking redundant full snapshots to NVMe (`TF_DSV41_SESSION_SKIP_COVERED`; `trimRam` drops covered turns before evicting uncovered idle chats) |
 | `SESSION_DELTA` | `1` | Park growing conversations as NVMe deltas stacked on their restored base file (`TF_DSV41_SESSION_DELTA`; `0` writes full standalone `.tfs` files) |
-| `SESSION_MARKS` | `1` | `1` saves extra prompt snapshots at the system block and a rewind point (`0090`; `0` disables) |
-| `SESSION_RESIDENT_GIB` | unset | Optional limit in GiB on idle session state kept in the KV pool (unset = unlimited, `0` = none idle; overrides `--prompt-cache-gib`; lower values leave more pool headroom and may increase restores) |
+| `SESSION_MARKS` | `1` | `1` saves extra prompt snapshots at the system block and a rewind point; `0` disables |
+| `SESSION_RESIDENT_GIB` | unlimited | Optional limit in GiB on idle session state kept in the KV pool (`0` = none idle; overrides `--prompt-cache-gib`; lower values leave more pool headroom and may increase restores) |
 
 ### Vision
 
@@ -234,8 +237,8 @@ Settings load in order: environment → `scripts/local.sh` → `.env` → defaul
 | --- | --- | --- |
 | `VISION` | `1` | GPU vision/video sidecar (`dsv41-vision`) |
 | `VISION_ON_WORKER` | `0` | `0` runs the sidecar on the head; `1` always on the worker; `auto` offloads to the worker over CX7 whenever the worker has at least `VISION_AUTO_MARGIN_GIB` more available RAM than the head |
-| `VISION_ADDR` | unset | Optional `host:port` rank 0 dials for the sidecar; unset resolves from placement, and it must use `VISION_PORT`, must not be `0.0.0.0`, and cannot be combined with `VISION_ON_WORKER=auto` |
-| `VISION_HOST` | unset | Optional bind address for the sidecar; unset resolves from placement, and it must match `VISION_ADDR`'s host or be `0.0.0.0`, and cannot be combined with `VISION_ON_WORKER=auto` |
+| `VISION_ADDR` | auto (placement-resolved) | Optional `host:port` rank 0 dials for the sidecar; resolved from placement when not set, and it must use `VISION_PORT`, must not be `0.0.0.0`, and cannot be combined with `VISION_ON_WORKER=auto` |
+| `VISION_HOST` | auto (placement-resolved) | Optional bind address for the sidecar; resolved from placement when not set, and it must match `VISION_ADDR`'s host or be `0.0.0.0`, and cannot be combined with `VISION_ON_WORKER=auto` |
 | `VISION_PORT` | `18950` | Sidecar listening and health-check port |
 | `VISION_CONTAINER` | `dsv41-vision` | Docker container name for the sidecar; must differ from `CONTAINER_NAME` |
 | `VISION_WAIT` | `300` | Seconds `./start.sh` waits for the sidecar health check before failing |
@@ -255,7 +258,7 @@ Settings load in order: environment → `scripts/local.sh` → `.env` → defaul
 | --- | --- | --- |
 | `DRAFTS` | `1` | DSpark speculative decoding (`DS_COMPACT=1`, `MARKOV_FP8=1`) |
 | `CALIB` | `zig` | Draft cost-table mode: `zig`, `cached`, `real`, `measure`, or `default`; `zig`, `cached`, and `real` honor `CALIB_FILE`, while `measure` and `default` ignore it |
-| `CALIB_FILE` | unset | Pin a draft cost table for a controlled comparison. Use a container path under `/cache/` on rank 0. The default `CALIB=zig` and modes `cached` and `real` honor this setting. Modes `measure` and `default` ignore it. |
+| `CALIB_FILE` | none | Pin a draft cost table for a controlled comparison. Use a container path under `/cache/` on rank 0. The default `CALIB=zig` and modes `cached` and `real` honor this setting. Modes `measure` and `default` ignore it. |
 | `DSPARK_WIDTH` | `5` | DSpark draft width |
 | `DSPARK_NARROW` | `3` | DSpark narrow draft width |
 | `COPY_DRAFTER` | `1` | Priced suffix copy-drafting |
@@ -264,7 +267,7 @@ Settings load in order: environment → `scripts/local.sh` → `.env` → defaul
 | `PREDICTION_MAX` | `65536` | Largest accepted `prediction` text (tokens) |
 | `LOOKUP` | `1` | Prompt/output lookup drafting (`TF_DSV41_LOOKUP`) |
 | `LOOKUP_MIN` | `4` | Shortest match (tokens) that lookup drafting uses (`TF_DSV41_LOOKUP_MIN`) |
-| `LOOKUP_MAX_ROWS` | unset (`16`) | Optional per-stream lookup/copy window including current token (`2`–`16`, maps to `TF_DSV41_MAX_ROWS`; smaller windows can trade copy throughput for batch stability) |
+| `LOOKUP_MAX_ROWS` | `16` | Optional per-stream lookup/copy window including current token (`2`–`16`, maps to `TF_DSV41_MAX_ROWS`; smaller windows can trade copy throughput for batch stability) |
 
 ### Performance
 
@@ -272,31 +275,35 @@ Settings load in order: environment → `scripts/local.sh` → `.env` → defaul
 | --- | --- | --- |
 | `EXPERT_TOPP` | `0.85` | MoE top-p expert pruning (lossy; set empty `EXPERT_TOPP=` for full unpruned routing) |
 | `PF_DENSE_FP8` | `1` | Native `sm_121` FP8 E4M3 Tensor Core (`QMMA.16832`) EXL3 `mul1` dense prefill (`M >= 128`, `K2=10/12`; lossy, not bit-exact; `0` restores FP16 dense prefill) |
-| `PF_MOE_FP8` | `0` | Opt-in `0129` native `sm_89+`/`sm_121` FP8 Tensor Core (`QMMA.16832`) routed MoE EXL3 prefill (`TF_DSV41_PF_MOE_FP8`, all 7 widths `K2 ∈ {3,4,5,6,7,8,10}`; requires `GM_V2 != 0`) |
-| `PF_MOE_BF16_Y`, `PF_MOE_FP16_Y` | `0`, `0` | Opt-in narrow `y` (`2 B` instead of `4 B` FP32) for routed MoE prefill `down2` → `combine_add` (`0172`, `PF_MOE_BF16_Y` also covers `0130` BF16 output + `combine_add_bf16`; decoupled from `PF_MOE_FP8=1` on the default FP16 `x3gm3` path; `+2.0%` 100K cold prefill / `-3.2%..-3.8%` 195K needle, `0 B` extra VRAM, **not bit-exact** — prefer `PF_MOE_BF16_Y=1`; see [Opt-in Narrow-`y` MoE Prefill](#opt-in-narrow-y-moe-prefill-pf_moe_bf16_y--pf_moe_fp16_y)) |
-| `PF_ROUTER_TC` | `0` | Opt-in `0130`: cuBLASLt BF16→FP32 Tensor Core prefill MoE router |
-| `ROUTER_EXACT` | unset (`1`) | `1` (default): bit-exact 2D-tiled FP32 SIMT prefill MoE router GEMM, same router logits as the old path (`0168`); `0` uses the previous path. Active when `PF_ROUTER_TC=0` |
-| `PF_WS_KEEP` | `0` | Opt-in `0130`: keep the 4K prefill workspace allocated (`PF_WS_FLOOR_GIB` guard) |
-| `PREFILL_ROWS` | unset | Optional prompt segment size for asset generation and both ranks. Use multiples of 16 from 32 to 2048, or 4096 with `PF_4K=1`. Changing this can change which Triton kernels are needed. Leave preparation on automatic and use `./start.sh restart` to rebuild missing kernels. |
+| `PF_MOE_FP8` | `0` | Opt-in native `sm_89+`/`sm_121` FP8 Tensor Core (`QMMA.16832`) routed MoE EXL3 prefill (`TF_DSV41_PF_MOE_FP8`, all 7 widths `K2 ∈ {3,4,5,6,7,8,10}`; requires `GM_V2 != 0`) |
+| `PF_MOE_BF16_Y` | `0` | Opt-in narrow `y` (`2 B` instead of `4 B` FP32) for routed MoE prefill `down2` → `combine_add`; also covers BF16 output + `combine_add_bf16`; decoupled from `PF_MOE_FP8=1` on the default FP16 `x3gm3` path; `+2.0%` 100K cold prefill / `-3.2%..-3.8%` 195K needle, `0 B` extra VRAM, **not bit-exact** |
+| `PF_MOE_FP16_Y` | `0` | Opt-in narrow `y` (`2 B` instead of `4 B` FP32) for routed MoE prefill `down2` → `combine_add`; decoupled from `PF_MOE_FP8=1` on the default FP16 `x3gm3` path |
+| `PF_ROUTER_TC` | `0` | Opt-in: cuBLASLt BF16→FP32 Tensor Core prefill MoE router |
+| `ROUTER_EXACT` | `1` | `1` (default): bit-exact 2D-tiled FP32 SIMT prefill MoE router GEMM, same router logits as the old path; `0` uses the previous path. Active when `PF_ROUTER_TC=0` |
+| `PF_WS_KEEP` | `0` | Opt-in: keep the 4K prefill workspace allocated (`PF_WS_FLOOR_GIB` guard) |
+| `PREFILL_ROWS` | `2048` | Prompt segment size for asset generation and both ranks. Use multiples of 16 from 32 to 2048, or 4096 with `PF_4K=1`. Changing this can change which Triton kernels are needed. Leave preparation on automatic and use `./start.sh restart` to rebuild missing kernels. |
 | `PF_4K` | `0` | `1` turns on 4,096-row prefill pieces (`TF_DSV41_PF_4K` plus its memory guard); `PREFILL_ROWS`, if set, must be 4096 |
-| `ENGRAM_WKV_FP8` | `0` | Opt-in `0132` FP8 E4M3 `engram.wkv` (`1` for `2×` Engram decode, `-157 MB/rank`; default `0` keeps BF16) |
+| `ENGRAM_WKV_FP8` | `0` | Opt-in FP8 E4M3 `engram.wkv` (`1` for `2×` Engram decode, `-157 MB/rank`; default `0` keeps BF16) |
 | `PREFETCH_AHEAD` | `1` | Prefetch a prompt piece's Engram rows ahead of the running piece's launches; required by `PREFETCH_LATE=1` |
-| `PREFETCH_LATE` | unset (`0`) | `1`: the Engram rows of a prompt's next piece are asked for behind the running piece's launches instead of in front of them (`0152`; requires `PREFETCH_AHEAD=1`), so the GPU does not wait for that while a prompt is read beside a reply being written; same bits |
+| `PREFETCH_LATE` | `0` | `1`: the Engram rows of a prompt's next piece are asked for behind the running piece's launches instead of in front of them (requires `PREFETCH_AHEAD=1`), so the GPU does not wait for that while a prompt is read beside a reply being written; same bits |
 | `GM_V2` | `1` | x3gm expert kernel variant: `0`, `1`, or `split` (default `1`); required by `PF_MOE_FP8=1` (`GM_V2 != 0`) |
 | `GM_V3` | `1` | Enables x3gm v3 expert kernels (`0` or `1`, default `1`); required by `GM_AHEAD=1` |
-| `GM_AHEAD` | unset (`0`) | `1`: the expert kernels that read a prompt fetch their weights into the GPU's L2 4 (gate/up) and 8 (down) stages ahead (`0153`, needs `GM_V3=1`); about 20 % less time a layer's experts at 2,048 rows, same bits |
-| `ENGRAM_X8` | unset (`0`) | `1`: also holds the two `engram.wkv` matrices in 8 bits, every value exact, and uses them for windows of 2 to 16 rows (`0154`); same output bytes as cuBLASLt, compared at every start; about `157 MB/rank` more |
-| `X3LD_EPI_PD_GU`, `X3LD_EPI_GU_WIDE`, `X3LD_EPI_GU_FILL` | unset (`1`, `0`, `0`) | Gate/up half of the fused expert kernel (`0155`): tiles read ahead (`2`), four columns an access and one atomic (`1`), column blocks of the down half's weights that idle blocks fetch into L2 (`1`, `2` or `4`; needs the other two); same bits |
-| `PREPARED_READERS`, `ADMIT_READERS` | unset (`1`, `1`) | Threads for the two serial parts of a start: reading the prepared weights (`0157`, above `1` straight from the drive, past the page cache; try `4`) and checking every quantized group's codebook mark (`0158`; try `16`). Every check stays |
+| `GM_AHEAD` | `0` | `1`: the expert kernels that read a prompt fetch their weights into the GPU's L2 4 (gate/up) and 8 (down) stages ahead (needs `GM_V3=1`); about 20 % less time a layer's experts at 2,048 rows, same bits |
+| `ENGRAM_X8` | `0` | `1`: also holds the two `engram.wkv` matrices in 8 bits, every value exact, and uses them for windows of 2 to 16 rows; same output bytes as cuBLASLt, compared at every start; about `157 MB/rank` more |
+| `X3LD_EPI_PD_GU` | `1` | Gate/up half of the fused expert kernel: tiles read ahead (`2`); same bits |
+| `X3LD_EPI_GU_WIDE` | `0` | Gate/up half of the fused expert kernel: four columns an access and one atomic (`1`); same bits |
+| `X3LD_EPI_GU_FILL` | `0` | Gate/up half of the fused expert kernel: column blocks of the down half's weights that idle blocks fetch into L2 (`1`, `2` or `4`; needs the other two); same bits |
+| `PREPARED_READERS` | `1` | Threads for the serial prepared-weight read at start (above `1` reads straight from the drive, past the page cache; try `4`). Every check stays |
+| `ADMIT_READERS` | `1` | Threads for checking every quantized group's codebook mark at start (try `16`). Every check stays |
 | `CUDA_FUSE_DEC` | `1` | Bit-exact native CUDA `dsv41_engram_fuse_dec` (`7.6×`; `0` uses Triton `_fuse_dec`) |
 | `GRAPHS` | `1` | CUDA graphs for decode rounds (`TF_DSV41_GRAPHS`) |
 | `GRAPHS_MAX` | `24` | CUDA row/decode graph keys per cache (`24` keys = up to `48` split graphs; `0` disables) |
 | `PROGRAMS_MAX` | `64` | Host program arenas per cache (`0` unlimited) |
-| `DRAFT_GRAPHS_MAX` | unset (`64`) | DSpark draft graphs per cache (`0` disables) |
+| `DRAFT_GRAPHS_MAX` | `64` | DSpark draft graphs per cache (`0` disables) |
 | `COMM_BACKEND` | `roce` | Rank-to-rank transport (`TF_COMM_BACKEND`) |
-| `ROCE_EXT_VERBS` | unset | Set `1` to enable RoCE thread-domain extended verbs (`0111`); set `0` to restore legacy locked verbs |
-| `ROCE_INLINE` | unset | `0111` negotiated RC inline write limit in bytes (e.g. `924`); unset keeps the engine/network default |
-| `L2PF_SKIP_IX` | unset | Set `1` to omit the unused `ix_wq_b` from site `.x` L2PF when short-context indexer skip is active (`0112`) |
+| `ROCE_EXT_VERBS` | `1` | `1` enables RoCE thread-domain extended verbs; `0` restores legacy locked verbs |
+| `ROCE_INLINE` | `924` | Negotiated RC inline write limit in bytes (values above `65536` are capped, and zero/negative values select `256`) |
+| `L2PF_SKIP_IX` | `1` | `1` omits the unused `ix_wq_b` from site `.x` L2PF when short-context indexer skip is active; `0` keeps it |
 
 ### Memory
 
@@ -312,7 +319,7 @@ Settings load in order: environment → `scripts/local.sh` → `.env` → defaul
 | `MEMGUARD_HARD_GIB` | `1` | Hard available-memory floor that kills the rank when crossed |
 | `GRAPH_FLOOR_GIB` | `3.5` | Minimum available memory for new CUDA graph captures (`max(3.5, FLOOR_HARD_GIB+0.0625, PF_WS_FLOOR_GIB+0.125)`) |
 | `PF_WS_FLOOR_GIB` | `3.0` | Projected remaining memory required for optional 4K/TBO workspace allocations (`max(3.0, FLOOR_HARD_GIB)`); other serving allocations can still reduce available memory below these thresholds |
-| `POST_BOOT_GIB` | unset (`0`) | Optional reserve (`TF_DSV41_POST_BOOT_GIB`) for post-boot memory growth (CUDA graphs, host programs, Engram cache, held sessions); checked in the post-boot admission check (`idle - POST_BOOT_GIB - SERVE_DIP_GIB >= FLOOR_HARD_GIB`) |
+| `POST_BOOT_GIB` | `0` | Optional reserve (`TF_DSV41_POST_BOOT_GIB`) for post-boot memory growth (CUDA graphs, host programs, Engram cache, held sessions); checked in the post-boot admission check (`idle - POST_BOOT_GIB - SERVE_DIP_GIB >= FLOOR_HARD_GIB`) |
 | `ENGINE_NCCL_TRIM` | `1` | `1` (default) caps NCCL from 128 to 8 NET/IB connections (`NCCL_MAX_NCHANNELS=4`, `NCCL_BUFFSIZE=2097152`, and `NCCL_PROTO=Simple` under `COMM_BACKEND=roce`), reclaiming `~1.13 GiB` shmem/Spark (`0` disables; explicit `NCCL_*` env vars override) |
 | `ENGINE_MALLOC_TUNING` | `1` | `1` (default) passes glibc `MALLOC_ARENA_MAX=2`, `MALLOC_MMAP_THRESHOLD_=131072`, `MALLOC_TRIM_THRESHOLD_=131072` to both engine containers so `~1.4 GiB` of boot weight/RoPE scratch returns to Linux (`0` disables) |
 | `ARENA` | `pack` | `TF_DSV41_ARENA=pack` (default) packs all permanent boot GPU buffers into 1 contiguous mapping (`0.9–2.1 MiB` slack); set `0` to disable |

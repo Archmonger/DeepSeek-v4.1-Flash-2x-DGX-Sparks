@@ -1,5 +1,9 @@
 # Changelog
 
+## 2026-12-29 (fork fix; patch `0182`)
+
+- **Patch `0182`** (`0182-sessions-0182-nvme-prefix-rewind-shorter-prompt.patch`): removes patch 0169's page-fit guard in `Store.findInside` that rejected NVMe-parked (and in-flight-parked) entries whenever the prompt was shorter than the stored entry, restoring patch 0144's prefix-only NVMe rewind for shrunk/compacted prompts and updating the 0169 tests to expect the shared-prefix hit.
+
 ## 2026-12-28 (weekly upstream sync; fork patches `0150`–`0181`)
 
 Upstream main was unchanged at `1035d44` (v1.6.1), so no upstream commits were merged to `main`; the reviewed upstream PRs below were cherry-picked onto the fork. All 180 patches apply in order on TensorFold `83b5b7f1`; `python3 -m unittest scripts/test_scripts.py` passes (312 tests), and the new tools tests pass.

@@ -1,0 +1,59 @@
+From: Mark Bakhit <archiethemonger@gmail.com>
+Subject: [PATCH] sessions: 0182 resume inside NVMe-parked sessions shorter than the entry
+
+Patch 0169 added a page-fit guard to Store.findInside that also rejected
+already-parked entries (!e.ram) whenever the new prompt was shorter than
+the stored entry. Patch 0144 removed that length restriction because
+rewindOn restores only the leading pages (restoreDiskPages), and its
+prefix-rewind test still expects the hit. Under SESSION_SKIP_COVERED and
+background NVMe writes, a chat whose prompt shrinks (context compaction
+or edited history) therefore missed a parked entry completely and
+prefilled from zero.
+
+Drop the guard for parked and in-flight entries; resumeHit already checks
+the entry's current location and uses adoptRam or prefix-only
+restoreDiskPages. Update the 0169 tests to expect the shared-prefix hit
+for shorter prompts in both states.
+
+---
+diff --git a/zig/src/sessions/store.zig b/zig/src/sessions/store.zig
+--- a/zig/src/sessions/store.zig
++++ b/zig/src/sessions/store.zig
+@@ -205,8 +205,6 @@
+         const id = s.index.nearest(d[depth - 1], .ram, null) orelse s.index.nearest(d[depth - 1], .any, null) orelse return null;
+         const e = s.index.get(id);
+         if (!e.ram and !e.extra.file) return null;
+-        // one on its way to NVMe may have left RAM by the time it is resumed, and then comes back whole, too
+-        if ((!e.ram or e.extra.job != null) and pool_mod.pagesFor(e.pos, page) > pool_mod.pagesFor(prompt.len, page)) return null;
+         return .{ .id = id, .ram = e.ram, .pos = pos };
+     }
+ 
+diff --git a/zig/src/sessions/store_test.zig b/zig/src/sessions/store_test.zig
+--- a/zig/src/sessions/store_test.zig
++++ b/zig/src/sessions/store_test.zig
+@@ -606,8 +606,11 @@
+     _ = try put(gpa, &r, s, 2, 2); // over the budget: the first is being written, still in RAM
+     try testing.expect(r.store.entry(long).ram and r.store.entry(long).extra.job != null);
+     for (0..2) |settled| {
+-        // the short prompt's pages could not hold all of it once it has left; the longer one's can
+-        try testing.expectEqual(@as(?store_mod.Hit, null), try r.store.findInside(1, short, short.len - 1, 1));
++        // a short prompt resumes the shared prefix whether the entry is still in RAM or already on NVMe
++        const short_hit = (try r.store.findInside(1, short, short.len - 1, 1)).?;
++        try testing.expectEqual(long, short_hit.id);
++        try testing.expectEqual(@as(u64, 4 * page), short_hit.pos);
++        try testing.expectEqual(settled == 0, short_hit.ram);
+         const hit = (try r.store.findInside(1, ids, ids.len - 1, 1)).?;
+         try testing.expectEqual(long, hit.id);
+         try testing.expectEqual(@as(u64, 4 * page), hit.pos);
+@@ -761,7 +764,10 @@
+     for (inside_ids[2 * page ..]) |*x| x.* = -9;
+     try testing.expect(r.store.entry(first_resident).ram and r.store.entry(first_resident).extra.job != null);
+     const short_inside = inside_ids[0 .. 3 * page];
+-    try testing.expectEqual(@as(?store_mod.Hit, null), try r.store.findInside(1, short_inside, short_inside.len - 1, 1));
++    const short_inside_hit = (try r.store.findInside(1, short_inside, short_inside.len - 1, 1)).?;
++    try testing.expectEqual(first_resident, short_inside_hit.id);
++    try testing.expectEqual(@as(u64, 2 * page), short_inside_hit.pos);
++    try testing.expect(short_inside_hit.ram);
+     const long_inside = (try r.store.findInside(1, inside_ids, inside_ids.len - 1, 1)).?;
+     try testing.expectEqual(first_resident, long_inside.id);
+     try testing.expectEqual(@as(u64, 2 * page), long_inside.pos);

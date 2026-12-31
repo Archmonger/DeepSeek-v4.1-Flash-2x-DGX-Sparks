@@ -715,6 +715,24 @@ dsv41_engine_env() {
   if [[ "$ENGINE_MALLOC_TUNING" == 1 ]]; then
     _out+=("MALLOC_ARENA_MAX=2" "MALLOC_MMAP_THRESHOLD_=131072" "MALLOC_TRIM_THRESHOLD_=131072")
   fi
+
+  # Engine-only TensorFold settings are exported from local.sh (or the calling
+  # environment); pass them to both ranks and AOT without letting a raw export
+  # duplicate a value the recipe already mapped into _out.
+  local _tf_name
+  declare -A _tf_present=()
+  for _tf_name in "${_out[@]}"; do
+    _tf_present["${_tf_name%%=*}"]=1
+  done
+  while IFS= read -r _tf_name; do
+    case "$_tf_name" in
+      TF_DSV41_*|TENSORFOLD_*|TF_SESSIONS_DISK_URING|TF_CACHE_EVICT|TF_LOAD_PREFETCH) ;;
+      *) continue ;;
+    esac
+    [[ -n "${_tf_present[$_tf_name]+x}" ]] && continue
+    [[ -n "${!_tf_name}" ]] || continue
+    _out+=("$_tf_name=${!_tf_name}")
+  done < <(compgen -e)
 }
 
 # Compatibility stubs for stop.sh (formerly scripts/port.sh)

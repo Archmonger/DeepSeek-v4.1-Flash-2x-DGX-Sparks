@@ -113,6 +113,8 @@ The user needs to run `docker` without `sudo` and reach the worker over SSH with
 
 Settings load in order: environment → `scripts/local.sh` → `.env` → defaults in [`scripts/config.sh`](scripts/config.sh); a few lifecycle controls default in the script that reads them.
 
+Engine-only TensorFold settings that have no recipe alias are listed in [`docs/TENSORFOLD-ENGINE-SETTINGS.md`](docs/TENSORFOLD-ENGINE-SETTINGS.md). Export them from `scripts/local.sh`; `scripts/config.sh` forwards them to both ranks.
+
 ### General
 
 | Setting | Default | Description |

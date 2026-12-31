@@ -1,5 +1,10 @@
 # Changelog
 
+## 2026-12-30 (engine settings documentation)
+
+- **Engine settings reference:** add [`docs/TENSORFOLD-ENGINE-SETTINGS.md`](docs/TENSORFOLD-ENGINE-SETTINGS.md) for operator-facing TensorFold settings that have no recipe alias, including prefill concurrency/long prompts, memory admission, CUDA graph buckets, Engram I/O, session cache, and request logging. The README links to it.
+- **Forward engine env values:** `dsv41_engine_env` forwards exported `TF_DSV41_*` and `TENSORFOLD_*` variables plus the explicit globals `TF_SESSIONS_DISK_URING`, `TF_CACHE_EVICT`, and `TF_LOAD_PREFETCH` to both ranks and asset generation. Raw recipe aliases still take precedence when both are set.
+
 ## 2026-12-30 (README settings audit; container default)
 
 - **README settings reference:** tables now show effective defaults (including engine fallbacks), document one setting per row, and omit specific patch numbers. `CONTAINER_NAME` now defaults to `tensorfold-ds41-exl3`; docs, issue template, and tools use the new name.

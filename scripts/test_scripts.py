@@ -741,6 +741,75 @@ class ProgramLimit(ScriptTest):
         self.assertEqual(self.forwarded({"TF_DSV41_PROGRAMS_MAX": "48", "PROGRAMS_MAX": "32"}), ["TF_DSV41_PROGRAMS_MAX=32"])
 
 
+class EngineSettingForwarding(ScriptTest):
+    """Exported TensorFold-only settings reach both ranks; unexported or unrelated variables do not."""
+
+    def engine_env(self, extra=None):
+        code, out = self.bash('dsv41_engine_env E\nprintf "%s\\n" "${E[@]}"', extra)
+        self.assertEqual(code, 0, out)
+        self.assertNoTraceback(out)
+        return out.splitlines()
+
+    def write_local(self, text):
+        (self.repo / "scripts" / "local.sh").write_text(text)
+
+    def test_exported_engine_only_settings_from_local_are_forwarded(self):
+        self.write_local(
+            "export TF_DSV41_PREFILL_CONCURRENT=2\n"
+            "export TENSORFOLD_PREFIX_WAIT_MS=1234\n"
+        )
+        lines = self.engine_env()
+        self.assertIn("TF_DSV41_PREFILL_CONCURRENT=2", lines)
+        self.assertIn("TENSORFOLD_PREFIX_WAIT_MS=1234", lines)
+
+    def test_explicit_global_engine_settings_from_local_are_forwarded(self):
+        self.write_local(
+            "export TF_SESSIONS_DISK_URING=0\n"
+            "export TF_CACHE_EVICT=decayed_resume\n"
+            "export TF_LOAD_PREFETCH=4\n"
+        )
+        lines = self.engine_env()
+        self.assertIn("TF_SESSIONS_DISK_URING=0", lines)
+        self.assertIn("TF_CACHE_EVICT=decayed_resume", lines)
+        self.assertIn("TF_LOAD_PREFETCH=4", lines)
+
+    def test_explicit_global_engine_settings_from_environment_are_forwarded(self):
+        lines = self.engine_env({
+            "TF_SESSIONS_DISK_URING": "0",
+            "TF_CACHE_EVICT": "decayed_resume",
+            "TF_LOAD_PREFETCH": "4",
+        })
+        self.assertIn("TF_SESSIONS_DISK_URING=0", lines)
+        self.assertIn("TF_CACHE_EVICT=decayed_resume", lines)
+        self.assertIn("TF_LOAD_PREFETCH=4", lines)
+
+    def test_plain_local_assignment_is_not_forwarded(self):
+        self.write_local("TF_DSV41_PREFILL_CONCURRENT=2\n")
+        lines = self.engine_env()
+        self.assertNotIn("TF_DSV41_PREFILL_CONCURRENT=2", lines)
+
+    def test_raw_recipe_mapping_is_not_duplicated(self):
+        lines = self.engine_env({"PARALLEL": "2", "TF_DSV41_SLOTS": "99"})
+        self.assertEqual([line for line in lines if line.startswith("TF_DSV41_SLOTS=")], ["TF_DSV41_SLOTS=2"])
+
+    def test_unrelated_prefixes_are_not_forwarded(self):
+        lines = self.engine_env({
+            "TF_DS_FOO": "1",
+            "TF_TP_RANK": "9",
+            "TF_CACHE_WHY": "1",
+            "TENSORFOLDISH_FOO": "1",
+        })
+        self.assertNotIn("TF_DS_FOO=1", lines)
+        self.assertNotIn("TF_TP_RANK=9", lines)
+        self.assertNotIn("TF_CACHE_WHY=1", lines)
+        self.assertNotIn("TENSORFOLDISH_FOO=1", lines)
+
+    def test_empty_export_is_not_forwarded(self):
+        self.write_local("export TF_DSV41_LONG_PROMPT=\n")
+        lines = self.engine_env()
+        self.assertNotIn("TF_DSV41_LONG_PROMPT=", lines)
+
+
 class PreparedState(ScriptTest):
     BODY = 'image_ident() { echo image-ident; }\nprepared_state'
 
